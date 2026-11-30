@@ -952,12 +952,12 @@ const formattedPreviewNegative = computed(() => {
 }
 
 .lang-option:hover {
-    background: var(--p-surface-700);
+    background: var(--app-elevated);
 }
 
 .lang-option.active {
-    background: var(--p-primary-900);
-    color: var(--p-primary-100);
+    background: var(--app-accent-soft);
+    color: var(--app-accent);
 }
 
 .flag-icon-small {
@@ -1033,8 +1033,9 @@ const formattedPreviewNegative = computed(() => {
     text-align: left;
     overflow: hidden;
     text-overflow: ellipsis;
-    border: 1px solid var(--p-surface-700) !important;
-    background: var(--p-surface-800) !important;
+    border: 1px solid var(--app-border) !important;
+    background: var(--app-card) !important;
+    color: var(--app-text) !important;
     padding: 0.5rem 0.75rem !important;
 }
 
@@ -1053,12 +1054,12 @@ const formattedPreviewNegative = computed(() => {
 .dialog-label {
     font-size: 0.85rem;
     font-weight: 600;
-    color: var(--p-surface-400);
+    color: var(--app-text-muted);
     margin-bottom: 0.25rem;
 }
 
 .preview-label-text {
-    color: var(--p-primary-400);
+    color: var(--app-accent);
 }
 
 /* Textareas and Boxes */
@@ -1074,9 +1075,9 @@ const formattedPreviewNegative = computed(() => {
 }
 
 .preview-box {
-    background: var(--p-surface-800);
-    color: var(--p-surface-200);
-    border: 1px solid var(--p-surface-700);
+    background: var(--app-panel);
+    color: var(--app-text);
+    border: 1px solid var(--app-border);
     padding: 0.75rem;
     border-radius: 6px;
     font-family: monospace;

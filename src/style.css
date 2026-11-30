@@ -2,11 +2,67 @@
     font-family: Inter, system-ui, Avenir, Helvetica, Arial, sans-serif;
     line-height: 1.5;
     font-weight: 400;
-    color-scheme: dark;
+    color-scheme: light;
     font-synthesis: none;
     text-rendering: optimizeLegibility;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+
+    /* Light Mode Semantic Surface Palette */
+    --app-bg: #f3f4f6;
+    --app-sidebar: #ffffff;
+    --app-panel: #f9fafb;
+    --app-card: #ffffff;
+    --app-elevated: #eef0f4;
+    --app-hover: #e5e7eb;
+    --app-selected: #dbeafe;
+    --app-selected-border: #2563eb;
+    --app-border: #e2e5ea;
+    --app-border-strong: #cbd5e1;
+    --app-text: #111827;
+    --app-text-muted: #4b5563;
+    --app-text-subtle: #6b7280;
+    --app-accent: #059669;
+    --app-accent-fg: #ffffff;
+    --app-accent-soft: rgba(5, 150, 105, 0.12);
+    --app-accent-border: rgba(5, 150, 105, 0.35);
+    --app-danger: #dc2626;
+    --app-danger-soft: rgba(220, 38, 38, 0.1);
+    --app-danger-border: rgba(220, 38, 38, 0.32);
+    --app-overlay-bg: rgba(15, 23, 42, 0.72);
+    --app-overlay-text: #ffffff;
+    --app-skeleton-a: #e5e7eb;
+    --app-skeleton-b: #f3f4f6;
+}
+
+html.p-dark {
+    color-scheme: dark;
+
+    /* Dark Mode Semantic Surface Palette */
+    --app-bg: #0c0e12;
+    --app-sidebar: #12151b;
+    --app-panel: #101318;
+    --app-card: #171b22;
+    --app-elevated: #1e232c;
+    --app-hover: #252b36;
+    --app-selected: rgba(16, 185, 129, 0.14);
+    --app-selected-border: #10b981;
+    --app-border: #252a34;
+    --app-border-strong: #374151;
+    --app-text: #eceef2;
+    --app-text-muted: #9ca3af;
+    --app-text-subtle: #6b7280;
+    --app-accent: #10b981;
+    --app-accent-fg: #052e1e;
+    --app-accent-soft: rgba(16, 185, 129, 0.14);
+    --app-accent-border: rgba(16, 185, 129, 0.38);
+    --app-danger: #f87171;
+    --app-danger-soft: rgba(239, 68, 68, 0.14);
+    --app-danger-border: rgba(239, 68, 68, 0.36);
+    --app-overlay-bg: rgba(0, 0, 0, 0.65);
+    --app-overlay-text: #ffffff;
+    --app-skeleton-a: #1e232c;
+    --app-skeleton-b: #2a303c;
 }
 
 * {
@@ -21,6 +77,8 @@ body,
     width: 100%;
     height: 100%;
     overflow: hidden;
+    background: var(--app-bg);
+    color: var(--app-text);
 }
 
 /* Layout */
@@ -28,14 +86,14 @@ body,
     display: flex;
     width: 100%;
     height: 100%;
-    background: var(--p-surface-950);
-    color: var(--p-surface-0);
+    background: var(--app-bg);
+    color: var(--app-text);
 }
 
 .control-panel {
     width: 320px;
     flex-shrink: 0;
-    background: var(--p-surface-800);
+    background: var(--app-sidebar);
     padding: 1rem;
     overflow-y: auto;
     display: flex;
@@ -56,7 +114,7 @@ body,
     display: flex;
     align-items: center;
     justify-content: center;
-    background: var(--p-surface-900);
+    background: var(--app-panel);
     padding: 1rem;
     overflow: hidden;
     position: relative;
@@ -73,8 +131,8 @@ body,
 .history-panel {
     height: 160px;
     flex-shrink: 0;
-    background: var(--p-surface-900);
-    border-top: 1px solid var(--p-surface-700);
+    background: var(--app-sidebar);
+    border-top: 1px solid var(--app-border);
     display: flex;
     gap: 0.75rem;
     overflow-x: auto;
@@ -90,12 +148,12 @@ body,
     cursor: pointer;
     border-radius: 8px;
     overflow: hidden;
-    border: 1px solid var(--p-surface-600);
+    border: 1px solid var(--app-border-strong);
     transition: border-color 0.2s;
 }
 
 .history-item:hover {
-    border-color: var(--p-primary-500);
+    border-color: var(--app-accent);
 }
 
 .history-item img {
@@ -155,7 +213,7 @@ body,
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    color: var(--p-surface-400);
+    color: var(--app-text-muted);
     gap: 0.5rem;
 }
 
@@ -191,10 +249,10 @@ body,
     position: absolute;
     bottom: 1rem;
     right: 1rem;
-    background: rgba(0, 0, 0, 0.5);
+    background: var(--app-overlay-bg);
     padding: 0.5rem;
     border-radius: 4px;
-    color: white;
+    color: var(--app-overlay-text);
     font-size: 0.875rem;
 }
 
@@ -202,7 +260,7 @@ body,
 .skeleton-item {
     width: 100%;
     height: 100%;
-    background: linear-gradient(90deg, var(--p-surface-700) 25%, var(--p-surface-600) 50%, var(--p-surface-700) 75%);
+    background: linear-gradient(90deg, var(--app-skeleton-a) 25%, var(--app-skeleton-b) 50%, var(--app-skeleton-a) 75%);
     background-size: 200% 100%;
     animation: shimmer 1.5s infinite;
     border-radius: 8px;

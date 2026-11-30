@@ -302,7 +302,7 @@ const handleUnlike = (event: MouseEvent, id: string) => {
     justify-content: space-between;
     align-items: center;
     padding: 0.5rem;
-    border-bottom: 1px solid var(--p-surface-700);
+    border-bottom: 1px solid var(--app-border);
     width: 100%;
 }
 
@@ -333,12 +333,12 @@ const handleUnlike = (event: MouseEvent, id: string) => {
 .title {
     font-weight: 700;
     font-size: 0.85rem;
-    color: var(--p-surface-200);
+    color: var(--app-text);
 }
 
 .count {
     font-size: 0.75rem;
-    color: var(--p-surface-500);
+    color: var(--app-text-muted);
     font-style: italic;
     margin-left: 0.25rem;
 }
@@ -448,7 +448,7 @@ const handleUnlike = (event: MouseEvent, id: string) => {
 .skeleton-item {
     width: 100%;
     height: 100%;
-    background: linear-gradient(90deg, var(--p-surface-700) 25%, var(--p-surface-600) 50%, var(--p-surface-700) 75%);
+    background: linear-gradient(90deg, var(--app-skeleton-a) 25%, var(--app-skeleton-b) 50%, var(--app-skeleton-a) 75%);
     background-size: 200% 100%;
     animation: shimmer 1.5s infinite;
 }
@@ -494,11 +494,11 @@ const handleUnlike = (event: MouseEvent, id: string) => {
 .failed-item {
     width: 100%;
     height: 100%;
-    background: var(--p-surface-700);
+    background: var(--app-danger-soft);
     display: flex;
     align-items: center;
     justify-content: center;
-    color: var(--p-red-400);
+    color: var(--app-danger);
 }
 
 .checkbox-wrapper {

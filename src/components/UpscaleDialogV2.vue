@@ -680,12 +680,12 @@ const compareViewStyle = computed(() => ({
 
 .settings-sidebar {
     width: 300px;
-    background: var(--p-surface-900);
+    background: var(--app-sidebar);
     padding: 1.25rem;
     display: flex;
     flex-direction: column;
     gap: 1.25rem;
-    border-right: 1px solid var(--p-content-border-color);
+    border-right: 1px solid var(--app-border);
     overflow-y: auto;
     flex-shrink: 0;
 }
@@ -985,11 +985,11 @@ const compareViewStyle = computed(() => ({
 }
 
 .bg-surface-800 {
-    background-color: var(--p-surface-800);
+    background-color: var(--app-card);
 }
 
 .text-surface-200 {
-    color: var(--p-surface-200);
+    color: var(--app-text);
 }
 
 .shrink-0 {

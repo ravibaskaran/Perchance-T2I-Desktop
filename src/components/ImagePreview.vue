@@ -10,6 +10,10 @@ import { buildMetadataEntriesFromSnapshot } from '../utils/pngMetadata';
 
 const store = useGeneratorStore();
 
+const emit = defineEmits<{
+    (e: 'open-browse'): void;
+}>();
+
 const isTauriApp = isTauri();
 
 // Zoom and Pan State
@@ -178,8 +182,11 @@ const handleDownload = async () => {
             </template>
         </div>
         <div v-else class="centered-content">
-            <i class="pi pi-image" style="font-size: 3rem; color: var(--p-surface-500);"></i>
-            <p style="font-size: 1.25rem; color: var(--p-surface-400);">Ready to generate</p>
+            <i class="pi pi-image" style="font-size: 3rem; color: var(--app-text-muted);"></i>
+            <p style="font-size: 1.15rem; margin: 0; color: var(--app-text-muted);">Ready to generate in this session</p>
+            <Button v-if="store.priorSessionGroups.length > 0"
+                :label="`Browse Previous Sessions (${store.totalImagesCount})`" icon="pi pi-images" size="small"
+                severity="secondary" outlined @click="emit('open-browse')" data-testid="preview-open-browse" />
         </div>
 
         <UpscaleDialog v-model:visible="showUpscaleDialog" :imageSrc="store.selectedImage?.path || null"
@@ -197,7 +204,7 @@ const handleDownload = async () => {
     width: 100%;
     height: 100%;
     position: relative;
-    background: var(--p-surface-900);
+    background: var(--app-panel);
     overflow: hidden;
     display: flex;
     align-items: center;
@@ -298,9 +305,9 @@ const handleDownload = async () => {
 .failed-detail {
     font-size: 0.85rem;
     line-height: 1.4;
-    color: var(--p-surface-200);
-    background: rgba(239, 68, 68, 0.12);
-    border: 1px solid rgba(239, 68, 68, 0.35);
+    color: var(--app-text);
+    background: var(--app-danger-soft);
+    border: 1px solid var(--app-danger-border);
     border-radius: 8px;
     padding: 0.65rem 0.85rem;
     word-break: break-word;
@@ -309,6 +316,6 @@ const handleDownload = async () => {
 
 .failed-hint {
     font-size: 0.78rem;
-    color: var(--p-surface-400);
+    color: var(--app-text-muted);
 }
 </style>

@@ -607,7 +607,7 @@ const sliderTriggerStyle = computed(() => {
     display: flex;
     align-items: center;
     gap: 0.5rem;
-    background: var(--p-surface-800);
+    background: var(--app-elevated);
     padding: 0.2rem 0.5rem;
     border-radius: 4px;
 }

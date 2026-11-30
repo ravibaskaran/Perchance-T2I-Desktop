@@ -410,8 +410,8 @@ defineExpose({
 
 <style scoped>
 .saved-prompt-dock {
-    background: var(--p-surface-800);
-    border-top: 1px solid var(--p-surface-700);
+    background: var(--app-sidebar);
+    border-top: 1px solid var(--app-border);
     display: flex;
     flex-direction: column;
     flex-shrink: 0;
@@ -432,7 +432,7 @@ defineExpose({
     gap: 0.4rem;
     background: transparent;
     border: none;
-    color: var(--p-surface-100);
+    color: var(--app-text);
     cursor: pointer;
     padding: 0.25rem 0;
     min-width: 0;
@@ -452,7 +452,7 @@ defineExpose({
 }
 
 .dock-summary {
-    color: var(--p-surface-400);
+    color: var(--app-text-muted);
     font-size: 0.75rem;
     white-space: nowrap;
     overflow: hidden;
@@ -475,7 +475,7 @@ defineExpose({
 
 .dock-state {
     font-size: 0.8rem;
-    color: var(--p-surface-400);
+    color: var(--app-text-muted);
     padding: 0.25rem 0;
 }
 
@@ -487,12 +487,12 @@ defineExpose({
     max-height: 4.5rem;
     overflow-y: auto;
     padding: 0.45rem 0.6rem;
-    background: var(--p-surface-900);
-    border: 1px solid var(--p-surface-700);
+    background: var(--app-panel);
+    border: 1px solid var(--app-border);
     border-radius: 6px;
     font-size: 0.85rem;
     line-height: 1.4;
-    color: var(--p-surface-100);
+    color: var(--app-text);
     white-space: pre-wrap;
     word-break: break-word;
     user-select: text;
@@ -500,16 +500,16 @@ defineExpose({
 
 .legacy-hint {
     font-size: 0.72rem;
-    color: var(--p-surface-400);
+    color: var(--app-text-muted);
 }
 
 .muted-text {
-    color: var(--p-surface-400);
+    color: var(--app-text-muted);
 }
 
 .details-panel {
-    background: var(--p-surface-900);
-    border: 1px solid var(--p-surface-700);
+    background: var(--app-panel);
+    border: 1px solid var(--app-border);
     border-radius: 6px;
     padding: 0.5rem 0.6rem;
     display: flex;
@@ -534,7 +534,7 @@ defineExpose({
 }
 
 .detail-label {
-    color: var(--p-surface-400);
+    color: var(--app-text-muted);
     font-weight: 500;
 }
 

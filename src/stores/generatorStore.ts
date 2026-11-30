@@ -49,6 +49,7 @@ export interface PromptGroupConfig extends Omit<GeneratorConfig, 'count' | 'seed
 
 export interface PromptGroup {
     id: string;
+    sessionId?: string;
     config: PromptGroupConfig; // Config without per-image fields
     images: GeneratedImage[];
     createdAt: Date;
@@ -103,11 +104,26 @@ export const useGeneratorStore = defineStore('generator', {
         promptGroups: [] as PromptGroup[],
         selectedGroup: null as PromptGroup | null,
         selectedImage: null as GeneratedImage | null,
+        currentSessionId: crypto.randomUUID(),
         isGenerating: false,
         lastGenerationError: '',
         stripMetadataOnExport: false,
     }),
     getters: {
+        currentSessionGroups: (state): PromptGroup[] => {
+            return state.promptGroups.filter(g => g.sessionId === state.currentSessionId);
+        },
+        priorSessionGroups: (state): PromptGroup[] => {
+            return state.promptGroups.filter(g => g.sessionId !== state.currentSessionId);
+        },
+        totalImagesCount: (state): number => {
+            return state.promptGroups.reduce((sum, g) => sum + g.images.length, 0);
+        },
+        currentSessionImagesCount: (state): number => {
+            return state.promptGroups
+                .filter(g => g.sessionId === state.currentSessionId)
+                .reduce((sum, g) => sum + g.images.length, 0);
+        },
         // Get sorted groups
         sortedGroups: (state) => (sortBy: 'date' | 'alpha') => {
             const groups = [...state.promptGroups];
@@ -123,13 +139,21 @@ export const useGeneratorStore = defineStore('generator', {
         }
     },
     actions: {
+        startFreshCreateSession() {
+            this.currentSessionId = crypto.randomUUID();
+            this.selectedGroup = null;
+            this.selectedImage = null;
+        },
+
         updateConfig(newConfig: Partial<GeneratorConfig>) {
             this.config = { ...this.config, ...newConfig };
         },
 
         findOrCreateGroup(config: PromptGroupConfig): PromptGroup {
             const hash = getConfigHash(config);
-            let group = this.promptGroups.find(g => getConfigHash(g.config) === hash);
+            let group = this.promptGroups.find(
+                g => g.sessionId === this.currentSessionId && getConfigHash(g.config) === hash
+            );
 
             if (!group) {
                 const {
@@ -147,6 +171,7 @@ export const useGeneratorStore = defineStore('generator', {
                 } = config;
                 group = {
                     id: crypto.randomUUID(),
+                    sessionId: this.currentSessionId,
                     config: {
                         provider,
                         prompt,
@@ -229,9 +254,12 @@ export const useGeneratorStore = defineStore('generator', {
                 }
                 this.promptGroups.splice(index, 1);
 
-                // Update selection
+                // Update selection (stay inside current session when active)
                 if (this.selectedGroup?.id === groupId) {
-                    this.selectedGroup = this.promptGroups.length > 0 ? this.promptGroups[0] : null;
+                    const fallbackPool = this.currentSessionGroups.length > 0
+                        ? this.currentSessionGroups
+                        : [];
+                    this.selectedGroup = fallbackPool.length > 0 ? fallbackPool[0] : null;
                     if (this.selectedGroup && this.selectedGroup.images.length > 0) {
                         this.selectedImage = this.selectedGroup.images[0];
                     } else {
@@ -241,30 +269,72 @@ export const useGeneratorStore = defineStore('generator', {
             }
         },
 
-        async deleteImages(imageIds: string[]) {
-            if (!this.selectedGroup) return;
+        async deleteImagesByIds(imageIds: string[]) {
+            if (imageIds.length === 0) return;
+            const idSet = new Set(imageIds);
+            const emptyGroupIds: string[] = [];
 
-            for (const id of imageIds) {
-                const imgIndex = this.selectedGroup.images.findIndex(img => img.id === id);
-                if (imgIndex !== -1) {
-                    this.selectedGroup.images.splice(imgIndex, 1);
+            for (const group of this.promptGroups) {
+                const beforeLen = group.images.length;
+                if (beforeLen === 0) continue;
+                const remaining: GeneratedImage[] = [];
+                for (const img of group.images) {
+                    if (idSet.has(img.id)) {
+                        try {
+                            await deleteFromCache(img.id);
+                        } catch (e) {
+                            console.error("Failed to delete from cache", e);
+                        }
+                    } else {
+                        remaining.push(img);
+                    }
+                }
+                if (remaining.length !== beforeLen) {
+                    group.images = remaining;
+                }
+                if (group.images.length === 0) {
+                    emptyGroupIds.push(group.id);
+                }
+            }
+
+            if (emptyGroupIds.length > 0) {
+                const emptySet = new Set(emptyGroupIds);
+                this.promptGroups = this.promptGroups.filter(g => !emptySet.has(g.id));
+            }
+
+            if (this.selectedGroup) {
+                const refreshed = this.promptGroups.find(g => g.id === this.selectedGroup?.id) || null;
+                if (!refreshed) {
+                    const fallback = this.currentSessionGroups[0] || null;
+                    this.selectGroup(fallback);
+                } else if (this.selectedImage && idSet.has(this.selectedImage.id)) {
+                    this.selectedImage = refreshed.images[0] || null;
+                }
+            }
+        },
+
+        async deleteImages(imageIds: string[]) {
+            await this.deleteImagesByIds(imageIds);
+        },
+
+        async clearPriorSessions(): Promise<number> {
+            const priorGroups = this.promptGroups.filter(g => g.sessionId !== this.currentSessionId);
+            let removedCount = 0;
+            for (const group of priorGroups) {
+                for (const img of group.images) {
+                    removedCount += 1;
                     try {
-                        await deleteFromCache(id);
+                        await deleteFromCache(img.id);
                     } catch (e) {
                         console.error("Failed to delete from cache", e);
                     }
                 }
             }
-
-            // If group is now empty, delete the group
-            if (this.selectedGroup.images.length === 0) {
-                await this.deletePromptGroup(this.selectedGroup.id);
-            } else {
-                // Update selected image
-                if (this.selectedImage && imageIds.includes(this.selectedImage.id)) {
-                    this.selectedImage = this.selectedGroup.images[0] || null;
-                }
+            this.promptGroups = this.promptGroups.filter(g => g.sessionId === this.currentSessionId);
+            if (this.selectedGroup && this.selectedGroup.sessionId !== this.currentSessionId) {
+                this.selectGroup(this.currentSessionGroups[0] || null);
             }
+            return removedCount;
         },
 
         async loadHistoryImages() {
@@ -999,27 +1069,43 @@ export const useGeneratorStore = defineStore('generator', {
             }
         },
 
+        findImageById(imageId: string): GeneratedImage | undefined {
+            if (this.selectedGroup) {
+                const inSelected = this.selectedGroup.images.find(i => i.id === imageId);
+                if (inSelected) return inSelected;
+            }
+            for (const group of this.promptGroups) {
+                const found = group.images.find(i => i.id === imageId);
+                if (found) return found;
+            }
+            return undefined;
+        },
+
         likeImage(imageId: string) {
-            if (!this.selectedGroup) return;
-            const img = this.selectedGroup.images.find(i => i.id === imageId);
+            const img = this.findImageById(imageId);
             if (img) {
                 img.likes = (img.likes || 0) + 1;
             }
         },
 
         unlikeImage(imageId: string) {
-            if (!this.selectedGroup) return;
-            const img = this.selectedGroup.images.find(i => i.id === imageId);
+            const img = this.findImageById(imageId);
             if (img && img.likes > 0) {
                 img.likes--;
             }
         },
 
         resetLikes(imageId: string) {
-            if (!this.selectedGroup) return;
-            const img = this.selectedGroup.images.find(i => i.id === imageId);
+            const img = this.findImageById(imageId);
             if (img) {
                 img.likes = 0;
+            }
+        },
+
+        toggleFavoriteImage(imageId: string) {
+            const img = this.findImageById(imageId);
+            if (img) {
+                img.likes = img.likes > 0 ? 0 : 1;
             }
         }
     }

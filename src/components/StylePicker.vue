@@ -219,7 +219,7 @@ const selectStyle = (name: string) => {
     border-radius: 8px;
     overflow: hidden;
     position: relative;
-    background: var(--p-surface-800);
+    background: var(--app-card);
     border: 2px solid transparent;
     transition: all 0.2s;
     box-shadow: 0 2px 4px rgba(0, 0, 0, 0.2);
@@ -242,16 +242,16 @@ const selectStyle = (name: string) => {
     display: flex;
     align-items: center;
     justify-content: center;
-    background: var(--p-surface-700);
+    background: var(--app-elevated);
 }
 
 .no-style {
-    background: var(--p-surface-600);
+    background: var(--app-elevated);
 }
 
 .no-style i {
     font-size: 2rem;
-    color: var(--p-surface-400);
+    color: var(--app-text-muted);
 }
 
 .style-info {

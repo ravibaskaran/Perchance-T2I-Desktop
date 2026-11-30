@@ -1406,15 +1406,15 @@ const restoreColabModels = () => {
     font-size: 0.72rem;
     padding: 0.1rem 0.4rem;
     border-radius: 4px;
-    background: var(--p-surface-700);
-    color: var(--p-primary-300);
+    background: var(--app-elevated);
+    color: var(--app-accent);
     cursor: pointer;
     user-select: none;
     transition: background-color 0.15s;
 }
 
 .token-chip:hover {
-    background: var(--p-surface-600);
+    background: var(--app-hover);
 }
 
 .moss-settings {
@@ -1449,7 +1449,7 @@ const restoreColabModels = () => {
     flex-direction: column;
     gap: 0.25rem;
     padding-right: 0.75rem;
-    border-right: 1px solid rgba(255, 255, 255, 0.08);
+    border-right: 1px solid var(--app-border);
 }
 
 .rail-item {
@@ -1460,7 +1460,7 @@ const restoreColabModels = () => {
     border-radius: 6px;
     border: 1px solid transparent;
     background: transparent;
-    color: var(--p-surface-300);
+    color: var(--app-text-muted);
     font-size: 0.84rem;
     font-weight: 500;
     text-align: left;
@@ -1469,19 +1469,19 @@ const restoreColabModels = () => {
 }
 
 .rail-item:hover {
-    background: rgba(255, 255, 255, 0.04);
-    color: var(--p-surface-0);
+    background: var(--app-elevated);
+    color: var(--app-text);
 }
 
 .rail-item:focus-visible {
-    outline: 2px solid var(--p-primary-400);
+    outline: 2px solid var(--app-accent);
     outline-offset: 1px;
 }
 
 .rail-item.active {
-    background: var(--p-surface-800);
-    border-color: rgba(255, 255, 255, 0.1);
-    color: var(--p-primary-300);
+    background: var(--app-accent-soft);
+    border-color: var(--app-accent-border);
+    color: var(--app-accent);
     font-weight: 600;
 }
 
@@ -1497,19 +1497,19 @@ const restoreColabModels = () => {
     font-size: 1rem;
     font-weight: 600;
     letter-spacing: -0.01em;
-    color: var(--p-surface-0);
+    color: var(--app-text);
 }
 
 .section-divider {
     height: 1px;
-    background: rgba(255, 255, 255, 0.08);
+    background: var(--app-border);
     margin: 0.15rem 0;
 }
 
 .colab-tail-box {
     padding: 0.55rem 0.7rem;
     border-radius: 6px;
-    background: var(--p-surface-900);
-    border: 1px solid rgba(255, 255, 255, 0.08);
+    background: var(--app-panel);
+    border: 1px solid var(--app-border);
 }
 </style>

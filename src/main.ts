@@ -6,6 +6,7 @@ import Aura from '@primevue/themes/aura'
 import 'primeicons/primeicons.css'
 import { createPinia } from 'pinia'
 import { localStoragePlugin } from './utils/persistencePlugin'
+import { useThemeStore } from './stores/themeStore'
 import Tooltip from 'primevue/tooltip';
 
 const app = createApp(App)
@@ -13,6 +14,7 @@ const app = createApp(App)
 const pinia = createPinia()
 pinia.use(localStoragePlugin)
 app.use(pinia)
+useThemeStore(pinia).initThemeListener()
 app.use(PrimeVue, {
     theme: {
         preset: Aura,

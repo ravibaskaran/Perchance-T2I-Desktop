@@ -11,6 +11,10 @@ const store = useGeneratorStore();
 const modelsStore = useModelsStore();
 const confirm = useConfirm();
 
+const emit = defineEmits<{
+    (e: 'open-browse'): void;
+}>();
+
 const sortBy = ref<'date' | 'alpha' | 'likes'>('date');
 const sortOptions = [
     { icon: 'pi pi-calendar', value: 'date' },
@@ -54,7 +58,7 @@ const getModelName = (group: PromptGroup): string => {
 };
 
 const groups = computed(() => {
-    let allGroups = [...store.promptGroups];
+    let allGroups = [...store.currentSessionGroups];
 
     if (searchQuery.value) {
         const query = searchQuery.value.toLowerCase();
@@ -172,7 +176,10 @@ const truncatePrompt = (text: string, maxLen: number = 50): string => {
 
             <div v-if="groups.length === 0" class="empty-state">
                 <i class="pi pi-images"></i>
-                <span>No prompts yet</span>
+                <span>No prompts in this session</span>
+                <Button v-if="store.priorSessionGroups.length > 0"
+                    :label="`Browse Older (${store.priorSessionGroups.length})`" size="small" severity="secondary"
+                    outlined @click="emit('open-browse')" data-testid="prompt-list-open-browse" />
             </div>
         </div>
     </div>
@@ -191,7 +198,7 @@ const truncatePrompt = (text: string, maxLen: number = 50): string => {
     justify-content: space-between;
     align-items: center;
     padding: 0.5rem;
-    border-bottom: 1px solid var(--p-surface-700);
+    border-bottom: 1px solid var(--app-border);
     min-height: 2.75rem;
 }
 
@@ -283,11 +290,11 @@ const truncatePrompt = (text: string, maxLen: number = 50): string => {
 }
 
 .prompt-item:hover {
-    background-color: var(--p-surface-700);
+    background-color: var(--app-elevated);
 }
 
 .prompt-item.selected {
-    background-color: var(--p-surface-600);
+    background-color: var(--app-selected);
 }
 
 .prompt-thumb {
@@ -296,7 +303,7 @@ const truncatePrompt = (text: string, maxLen: number = 50): string => {
     flex-shrink: 0;
     border-radius: 0.25rem;
     overflow: hidden;
-    background: var(--p-surface-700);
+    background: var(--app-elevated);
 }
 
 .prompt-thumb img {
@@ -311,7 +318,7 @@ const truncatePrompt = (text: string, maxLen: number = 50): string => {
     display: flex;
     align-items: center;
     justify-content: center;
-    color: var(--p-surface-400);
+    color: var(--app-text-muted);
 }
 
 .prompt-info {
@@ -335,7 +342,7 @@ const truncatePrompt = (text: string, maxLen: number = 50): string => {
     flex-direction: column;
     gap: 0.1rem;
     font-size: 0.65rem;
-    color: var(--p-surface-400);
+    color: var(--app-text-muted);
 }
 
 .meta-row {
@@ -417,8 +424,9 @@ const truncatePrompt = (text: string, maxLen: number = 50): string => {
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    padding: 2rem;
-    color: var(--p-surface-400);
+    padding: 2rem 1rem;
+    text-align: center;
+    color: var(--app-text-muted);
     gap: 0.5rem;
 }
 

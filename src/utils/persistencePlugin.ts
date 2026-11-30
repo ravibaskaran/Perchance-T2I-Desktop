@@ -8,7 +8,7 @@ export function localStoragePlugin(context: PiniaPluginContext) {
     const { store } = context;
 
     // List of store IDs that should be persisted (tokens are NEVER stored here)
-    const persistedStores = ['styles', 'generator', 'models', 'moss', 'pollinations', 'freellm'];
+    const persistedStores = ['styles', 'generator', 'models', 'moss', 'pollinations', 'freellm', 'theme'];
 
     if (!persistedStores.includes(store.$id)) {
         return;
@@ -16,7 +16,8 @@ export function localStoragePlugin(context: PiniaPluginContext) {
 
     // Transient runtime keys that must never survive app restarts
     const transientKeysByStore: Record<string, string[]> = {
-        generator: ['isGenerating', 'lastGenerationError'],
+        generator: ['isGenerating', 'lastGenerationError', 'currentSessionId'],
+        theme: ['systemPrefersDark'],
         models: [
             'colabHealth',
             'colabStatusDetail',
