@@ -9,6 +9,7 @@ import {
 } from '../stores/modelsStore';
 import { useMossStore } from '../stores/mossStore';
 import { usePollinationsStore } from '../stores/pollinationsStore';
+import { useFreellmStore } from '../stores/freellmStore';
 import { isTauri } from '../utils/saveImage';
 import { resolveStyle } from '../utils/styleResolver';
 import * as components from '../constants/promptComponents';
@@ -30,7 +31,7 @@ import Checkbox from 'primevue/checkbox';
 import Dialog from 'primevue/dialog';
 import { useToast } from 'primevue/usetoast';
 import StyleManager from './StyleManager.vue';
-import ModelManager from './ModelManager.vue';
+import ModelManager, { type ProviderSettingsSection } from './ModelManager.vue';
 import StylePicker from './StylePicker.vue';
 import Popover from 'primevue/popover';
 
@@ -67,26 +68,31 @@ const store = useGeneratorStore();
 const modelsStore = useModelsStore();
 const mossStore = useMossStore();
 const pollinationsStore = usePollinationsStore();
+const freellmStore = useFreellmStore();
 const toast = useToast();
 const styleManagerVisible = ref(false);
 const modelManagerVisible = ref(false);
-const modelManagerTab = ref<'custom' | 'builtin' | 'pollinations' | 'moss'>('custom');
+const modelManagerTab = ref<ProviderSettingsSection>('freellm');
 const promptDialogVisible = ref(false);
 const isRandomizing = ref(false);
 
 onMounted(() => {
     mossStore.initRuntimeState();
     pollinationsStore.initRuntimeState();
+    freellmStore.initRuntimeState();
+    void modelsStore.initColabListeners();
 });
 
-const providerOptions: { label: string; value: ProviderId }[] = [
-    { label: 'Community Proxy', value: 'proxy' },
-    { label: 'Pollinations', value: 'pollinations' },
-    { label: 'HF Spaces', value: 'moss' },
+const providerOptions: { label: string; value: ProviderId; badge: string }[] = [
+    { label: 'Community Proxy & Local', value: 'proxy', badge: 'Proxy / Colab' },
+    { label: 'Pollinations Direct', value: 'pollinations', badge: 'API Key' },
+    { label: 'FreeLLMAPI', value: 'freellm', badge: 'Self-Hosted' },
+    { label: 'HF Spaces', value: 'moss', badge: 'Gradio ZeroGPU' },
 ];
 
 const isMossProvider = computed(() => store.config.provider === 'moss');
 const isPollinationsProvider = computed(() => store.config.provider === 'pollinations');
+const isFreellmProvider = computed(() => store.config.provider === 'freellm');
 
 const mossModeOptions: { label: string; value: MossMode }[] = [
     { label: 'Draft 3s', value: 'draft_3step' },
@@ -107,6 +113,9 @@ const mossBlockReason = computed(() =>
 const pollinationsBlockReason = computed(() =>
     isPollinationsProvider.value ? pollinationsStore.getPreFlightBlockReason(store.config.prompt) : null
 );
+const freellmBlockReason = computed(() =>
+    isFreellmProvider.value ? freellmStore.getPreFlightBlockReason(store.config.prompt) : null
+);
 
 const mossStatusSeverity = computed(() => {
     switch (mossStore.spaceStatus) {
@@ -122,9 +131,23 @@ const mossStatusSeverity = computed(() => {
     }
 });
 
-const openModelManager = (tab: 'custom' | 'builtin' | 'pollinations' | 'moss') => {
+const openModelManager = (tab: ProviderSettingsSection) => {
     modelManagerTab.value = tab;
     modelManagerVisible.value = true;
+};
+
+const openActiveProviderSettings = () => {
+    if (isMossProvider.value) {
+        openModelManager('moss');
+    } else if (isPollinationsProvider.value) {
+        openModelManager('pollinations');
+    } else if (isFreellmProvider.value) {
+        openModelManager('freellm');
+    } else if (selectedColabOrigin.value) {
+        openModelManager('colab');
+    } else {
+        openModelManager('custom');
+    }
 };
 
 const mossUseSeed = computed({
@@ -142,9 +165,15 @@ const mossSeedValue = computed({
 });
 
 const selectedCustomModel = computed(() => modelsStore.getCustomModelById(store.config.model));
-const selectedBuiltInMeta = computed(() => modelsStore.builtInModels.find(m => m.id === store.config.model));
 const selectedColabOrigin = computed(() => getColabOrigin(selectedCustomModel.value?.url));
 const selectedColabScript = computed(() => getColabScriptForUrl(selectedCustomModel.value?.url));
+const selectedColabPort = computed(() => {
+    const url = selectedCustomModel.value?.url || '';
+    if (url.includes(':2504')) return 2504;
+    if (url.includes(':2505')) return 2505;
+    if (url.includes(':2506')) return 2506;
+    return null;
+});
 const selectedColabHealth = computed(() => {
     const origin = selectedColabOrigin.value;
     return origin ? (modelsStore.colabHealth[origin] || 'unknown') : 'unknown';
@@ -174,7 +203,7 @@ const startSelectedColab = async () => {
     if (!script) return;
     try {
         const msg = await modelsStore.launchColabScript(script);
-        toast.add({ severity: 'success', summary: 'Colab Server Started', detail: msg, life: 3000 });
+        toast.add({ severity: 'success', summary: 'Colab Server Starting', detail: msg, life: 3000 });
     } catch (e) {
         toast.add({
             severity: 'error',
@@ -183,6 +212,12 @@ const startSelectedColab = async () => {
             life: 3500,
         });
     }
+};
+
+const stopSelectedColab = async () => {
+    if (!selectedColabPort.value) return;
+    const msg = await modelsStore.stopColabPort(selectedColabPort.value);
+    toast.add({ severity: 'info', summary: 'Stopped', detail: msg, life: 2500 });
 };
 
 const proxyEndpointHint = computed(() => {
@@ -209,7 +244,7 @@ const modelOptions = computed(() => modelsStore.availableModels.map(m => ({
 watch(
     () => store.config.model,
     (newModelId) => {
-        if (!isTauri() || isMossProvider.value || isPollinationsProvider.value) return;
+        if (!isTauri() || isMossProvider.value || isPollinationsProvider.value || isFreellmProvider.value) return;
         const custom = modelsStore.getCustomModelById(newModelId);
         if (custom && isColabLocalUrl(custom.url)) {
             void modelsStore.checkColabHealth(custom.url);
@@ -381,10 +416,21 @@ const formattedPreviewNegative = computed(() => {
 
 <template>
     <div class="control-panel-content">
-        <!-- Provider Switcher -->
+        <!-- Cascading Provider + Settings Shell (Scales to N backends inside 20rem) -->
         <div class="provider-block">
-            <SelectButton v-model="store.config.provider" :options="providerOptions" optionLabel="label"
-                optionValue="value" :allowEmpty="false" size="small" fluid data-testid="provider-switcher" />
+            <div class="row">
+                <Select v-model="store.config.provider" :options="providerOptions" optionLabel="label"
+                    optionValue="value" class="flex-1" data-testid="provider-switcher">
+                    <template #option="slotProps">
+                        <div class="model-option">
+                            <span>{{ slotProps.option.label }}</span>
+                            <span class="hint">{{ slotProps.option.badge }}</span>
+                        </div>
+                    </template>
+                </Select>
+                <Button icon="pi pi-cog" v-tooltip.top="'Manage Providers & Models'" severity="secondary" size="small"
+                    @click="openActiveProviderSettings" data-testid="open-provider-settings" />
+            </div>
             <div class="provider-subtitle" data-testid="provider-subtitle">
                 <template v-if="isMossProvider">
                     Private HF Gradio Space · {{ mossStore.activeProfile.name }} ({{ mossStore.endpointHost }})
@@ -392,86 +438,68 @@ const formattedPreviewNegative = computed(() => {
                 <template v-else-if="isPollinationsProvider">
                     Pollinations Direct (gen.pollinations.ai · {{ pollinationsStore.effectiveModelId }})
                 </template>
+                <template v-else-if="isFreellmProvider">
+                    FreeLLMAPI ({{ freellmStore.endpointHost }} · {{ freellmStore.effectiveModelId }})
+                </template>
                 <template v-else>
                     {{ proxyEndpointHint }}
                 </template>
             </div>
         </div>
 
-        <!-- Model + Language (Community Proxy / Custom) -->
-        <template v-if="!isMossProvider && !isPollinationsProvider">
+        <!-- Scoped Model Selector + Language / Ping -->
+        <template v-if="!isMossProvider && !isPollinationsProvider && !isFreellmProvider">
             <div class="row">
                 <Select v-model="store.config.model" :options="modelOptions" optionLabel="label" optionValue="value"
-                    placeholder="Model" class="flex-1">
+                    :filter="modelOptions.length > 6" placeholder="Model" class="flex-1">
                     <template #option="slotProps">
                         <div class="model-option">
                             <span>{{ slotProps.option.label }}</span>
                             <div class="model-meta">
-                                <Tag v-if="slotProps.option.deprecated" value="DEPRECATED" severity="danger" class="new-tag" />
-                                <Tag v-else-if="slotProps.option.sfwOnly" value="SFW" severity="warn" class="new-tag" />
+                                <Tag v-if="slotProps.option.sfwOnly" value="SFW" severity="warn" class="new-tag" />
                                 <Tag v-else-if="slotProps.option.isNew" value="NEW" severity="success" class="new-tag" />
                                 <Tag v-if="slotProps.option.isCustom" value="CUSTOM" severity="info" class="new-tag" />
                             </div>
                         </div>
                     </template>
                 </Select>
-                <Button icon="pi pi-cog" v-tooltip.top="'Manage Models'" severity="secondary" size="small"
-                    @click="openModelManager('custom')" />
                 <Button @click="toggleLanguagePopover" severity="secondary" text class="language-trigger-btn"
                     v-tooltip.top="'Prompt language'">
                     <img :src="`https://flagcdn.com/w40/${currentLanguage.flag}.png`" :alt="currentLanguage.label"
                         class="current-flag-icon" />
                 </Button>
-                <Popover ref="languagePopover">
-                    <div class="language-options-grid">
-                        <div v-for="lang in languageOptions" :key="lang.code" class="lang-option"
-                            :class="{ active: store.config.language === lang.code }" @click="selectLanguage(lang.code)">
-                            <img :src="`https://flagcdn.com/w20/${lang.flag}.png`" :alt="lang.label"
-                                class="flag-icon-small" />
-                            <span>{{ lang.label }}</span>
-                        </div>
-                    </div>
-                </Popover>
             </div>
 
-            <div v-if="selectedBuiltInMeta?.deprecated" class="moss-warn-text" data-testid="proxy-deprecated-warning">
-                {{ selectedBuiltInMeta.note }}
-            </div>
-
-            <div v-if="selectedColabOrigin" class="row moss-status-row" data-testid="colab-status-bar">
+            <div v-if="selectedColabOrigin" class="status-strip" data-testid="colab-status-bar">
                 <Tag :value="`COLAB: ${selectedColabHealth.toUpperCase()}`" :severity="colabStatusSeverity" class="new-tag" />
                 <div class="flex-1"></div>
                 <Button icon="pi pi-heart" label="Check" size="small" severity="secondary" text
                     :loading="selectedColabHealth === 'checking'" @click="checkSelectedColabHealth" />
-                <Button v-if="selectedColabScript && modelsStore.colabRepoPath" icon="pi pi-play" label="Start"
-                    size="small" severity="secondary" outlined @click="startSelectedColab" />
+                <Button v-if="selectedColabScript && modelsStore.colabRepoPath && selectedColabHealth !== 'online'"
+                    icon="pi pi-play" label="Start" size="small" severity="secondary" outlined
+                    @click="startSelectedColab" />
+                <Button v-if="selectedColabPort && modelsStore.colabManagedPorts.includes(selectedColabPort)"
+                    icon="pi pi-stop" label="Stop" size="small" severity="danger" text
+                    @click="stopSelectedColab" />
+            </div>
+            <div v-if="selectedColabPort && modelsStore.colabLogs[selectedColabPort]" class="hint mono-status-line">
+                {{ modelsStore.colabLogs[selectedColabPort] }}
             </div>
         </template>
 
-        <!-- Pollinations Direct Model & Auth Bar -->
+        <!-- Pollinations Direct Model & Status -->
         <template v-else-if="isPollinationsProvider">
             <div class="row" data-testid="pollinations-model-row">
                 <Select v-model="pollinationsStore.modelId" :options="pollinationsStore.availableModels"
-                    optionLabel="name" optionValue="id" placeholder="Pollinations Model" class="flex-1" />
-                <Button icon="pi pi-cog" v-tooltip.top="'Pollinations API Key & Models'" severity="secondary"
-                    size="small" @click="openModelManager('pollinations')" data-testid="open-pollinations-settings" />
+                    optionLabel="name" optionValue="id" :filter="pollinationsStore.availableModels.length > 6"
+                    placeholder="Pollinations Model" class="flex-1" />
                 <Button @click="toggleLanguagePopover" severity="secondary" text class="language-trigger-btn"
                     v-tooltip.top="'Prompt language'">
                     <img :src="`https://flagcdn.com/w40/${currentLanguage.flag}.png`" :alt="currentLanguage.label"
                         class="current-flag-icon" />
                 </Button>
-                <Popover ref="languagePopover">
-                    <div class="language-options-grid">
-                        <div v-for="lang in languageOptions" :key="lang.code" class="lang-option"
-                            :class="{ active: store.config.language === lang.code }" @click="selectLanguage(lang.code)">
-                            <img :src="`https://flagcdn.com/w20/${lang.flag}.png`" :alt="lang.label"
-                                class="flag-icon-small" />
-                            <span>{{ lang.label }}</span>
-                        </div>
-                    </div>
-                </Popover>
             </div>
-            <div class="row moss-status-row" data-testid="pollinations-status-bar">
+            <div class="status-strip" data-testid="pollinations-status-bar">
                 <Tag :value="pollinationsStore.tokenStatus.configured ? 'Key OK' : 'No Key'"
                     :severity="pollinationsStore.tokenStatus.configured ? 'success' : 'warn'" class="new-tag" />
                 <Tag :value="pollinationsStore.safeMode ? 'safe=true' : 'safe=false'"
@@ -486,24 +514,65 @@ const formattedPreviewNegative = computed(() => {
             </div>
         </template>
 
-        <!-- HF Spaces Status, Profile & Settings Bar -->
+        <!-- FreeLLMAPI Model & Cached Catalog Status -->
+        <template v-else-if="isFreellmProvider">
+            <div class="row" data-testid="freellm-model-row">
+                <Select v-model="freellmStore.selectedModelId" :options="freellmStore.modelOptions"
+                    optionLabel="displayName" optionValue="modelId"
+                    :filter="freellmStore.modelOptions.length > 6" placeholder="FreeLLMAPI Model" class="flex-1">
+                    <template #option="slotProps">
+                        <div class="model-option">
+                            <span>{{ slotProps.option.displayName }}</span>
+                            <Tag :value="slotProps.option.platform" severity="info" class="new-tag" />
+                        </div>
+                    </template>
+                </Select>
+                <Button @click="toggleLanguagePopover" severity="secondary" text class="language-trigger-btn"
+                    v-tooltip.top="'Prompt language'">
+                    <img :src="`https://flagcdn.com/w40/${currentLanguage.flag}.png`" :alt="currentLanguage.label"
+                        class="current-flag-icon" />
+                </Button>
+            </div>
+            <div class="status-strip" data-testid="freellm-status-bar">
+                <Tag :value="freellmStore.tokenStatus.configured ? 'Key OK' : 'No Key'"
+                    :severity="freellmStore.tokenStatus.configured ? 'success' : 'warn'" class="new-tag" />
+                <span class="hint">{{ freellmStore.cachedModels.length }} cached</span>
+                <div class="flex-1"></div>
+                <Button label="Sync / Keys" size="small" severity="secondary" text
+                    @click="openModelManager('freellm')" />
+            </div>
+        </template>
+
+        <!-- HF Spaces Profile & Status -->
         <template v-else>
-            <div class="row moss-status-row" data-testid="moss-status-bar">
+            <div class="row" data-testid="hf-profile-picker-row">
+                <Select :modelValue="mossStore.selectedProfileId"
+                    @update:modelValue="(id: string) => mossStore.selectProfile(id)" :options="mossStore.profiles"
+                    optionLabel="name" optionValue="id" class="flex-1" />
+                <Button icon="pi pi-wifi" size="small" severity="secondary" text :loading="mossStore.isPinging"
+                    v-tooltip.top="'Ping HF Space'" @click="mossStore.pingSpace()" />
+            </div>
+            <div class="status-strip" data-testid="moss-status-bar">
                 <Tag :value="mossStore.spaceStatus.toUpperCase()" :severity="mossStatusSeverity" class="new-tag" />
                 <Tag :value="mossStore.tokenStatus.configured ? 'Token OK' : 'No Token'"
                     :severity="mossStore.tokenStatus.configured ? 'success' : 'warn'" class="new-tag" />
                 <div class="flex-1"></div>
-                <Button icon="pi pi-wifi" size="small" severity="secondary" text :loading="mossStore.isPinging"
-                    v-tooltip.top="'Ping HF Space'" @click="mossStore.pingSpace()" />
-                <Button icon="pi pi-cog" size="small" severity="secondary" v-tooltip.top="'HF Spaces Settings & Token'"
+                <Button label="HF Settings" size="small" severity="secondary" text
                     @click="openModelManager('moss')" data-testid="open-moss-settings" />
             </div>
-            <div class="row" v-if="mossStore.profiles.length > 1" data-testid="hf-profile-picker-row">
-                <Select :modelValue="mossStore.selectedProfileId"
-                    @update:modelValue="(id: string) => mossStore.selectProfile(id)" :options="mossStore.profiles"
-                    optionLabel="name" optionValue="id" class="flex-1" />
-            </div>
         </template>
+
+        <!-- Shared Language Popover -->
+        <Popover ref="languagePopover">
+            <div class="language-options-grid">
+                <div v-for="lang in languageOptions" :key="lang.code" class="lang-option"
+                    :class="{ active: store.config.language === lang.code }" @click="selectLanguage(lang.code)">
+                    <img :src="`https://flagcdn.com/w20/${lang.flag}.png`" :alt="lang.label"
+                        class="flag-icon-small" />
+                    <span>{{ lang.label }}</span>
+                </div>
+            </div>
+        </Popover>
 
         <!-- Prompts -->
         <div class="prompt-row">
@@ -519,10 +588,10 @@ const formattedPreviewNegative = computed(() => {
         </div>
 
         <!-- Negative -->
-        <div class="prompt-row" :class="{ 'dimmed-field': isMossProvider && mossCfgLocked }">
+        <div class="prompt-row" :class="{ 'dimmed-field': (isMossProvider && mossCfgLocked) || isFreellmProvider }">
             <Textarea v-model="store.config.negative" rows="2" autoResize fluid
                 :maxlength="isMossProvider ? 2000 : undefined"
-                :placeholder="isMossProvider && mossCfgLocked ? 'Negative (ignored in Draft/Fast mode)' : 'Negative'"
+                :placeholder="isMossProvider && mossCfgLocked ? 'Negative (ignored in Draft/Fast mode)' : isFreellmProvider ? 'Negative (ignored by FreeLLMAPI)' : 'Negative'"
                 class="prompt-input" />
             <div class="side-actions">
                 <Button icon="pi pi-expand" severity="secondary" size="small" v-tooltip.top="'Expand'"
@@ -532,7 +601,7 @@ const formattedPreviewNegative = computed(() => {
             </div>
         </div>
 
-        <!-- Community Proxy / Custom Parameters -->
+        <!-- Community Proxy / Pollinations / FreeLLMAPI Parameters -->
         <template v-if="!isMossProvider">
             <!-- Style -->
             <div class="row">
@@ -547,8 +616,8 @@ const formattedPreviewNegative = computed(() => {
                     @click="styleManagerVisible = true" />
             </div>
 
-            <!-- CFG (Community Proxy / Custom only; Pollinations ignores CFG) -->
-            <div class="row" v-if="!isPollinationsProvider">
+            <!-- CFG (Community Proxy / Custom only) -->
+            <div class="row" v-if="!isPollinationsProvider && !isFreellmProvider">
                 <span class="hint">CFG {{ store.config.guidanceScale }}</span>
                 <Slider v-model="store.config.guidanceScale" :min="1" :max="20" :step="0.5" class="flex-1" />
             </div>
@@ -557,12 +626,12 @@ const formattedPreviewNegative = computed(() => {
             <div class="row">
                 <label for="count" class="hint" style="cursor: pointer; min-width: 3rem;">Count {{ store.config.count
                     }}</label>
-                <Slider v-model="store.config.count" :min="1" :max="isPollinationsProvider ? 8 : 30" :step="1"
+                <Slider v-model="store.config.count" :min="1" :max="isPollinationsProvider || isFreellmProvider ? 8 : 30" :step="1"
                     class="flex-1" />
             </div>
 
             <!-- Seed -->
-            <div class="row">
+            <div class="row" v-if="!isFreellmProvider">
                 <Checkbox v-model="store.config.useSeed" :binary="true" inputId="useSeed" />
                 <label for="useSeed" class="hint" style="cursor: pointer; min-width: 2rem;">Seed</label>
                 <InputNumber v-model="store.config.seed" :disabled="!store.config.useSeed" :useGrouping="false"
@@ -572,6 +641,10 @@ const formattedPreviewNegative = computed(() => {
             <div v-if="isPollinationsProvider && pollinationsBlockReason" class="moss-block-text"
                 data-testid="pollinations-block-banner">
                 {{ pollinationsBlockReason }}
+            </div>
+            <div v-if="isFreellmProvider && freellmBlockReason" class="moss-block-text"
+                data-testid="freellm-block-banner">
+                {{ freellmBlockReason }}
             </div>
 
             <!-- Dimensions & Generate -->
@@ -591,7 +664,7 @@ const formattedPreviewNegative = computed(() => {
                     <Button icon="pi pi-lightbulb" severity="warn" v-tooltip.top="'Random Prompt'"
                         :loading="isRandomizing" @click="generateRandomPrompt" />
                     <Button label="Generate" icon="pi pi-bolt" @click="generate" :loading="store.isGenerating"
-                        :disabled="!store.isGenerating && isPollinationsProvider && pollinationsBlockReason !== null"
+                        :disabled="!store.isGenerating && ((isPollinationsProvider && pollinationsBlockReason !== null) || (isFreellmProvider && freellmBlockReason !== null))"
                         fluid class="flex-1" />
                 </div>
             </div>
@@ -1060,8 +1133,21 @@ const formattedPreviewNegative = computed(() => {
     line-height: 1.25;
 }
 
-.moss-status-row {
+.moss-status-row,
+.status-strip {
+    display: flex;
+    align-items: center;
     gap: 0.35rem;
+    padding: 0.15rem 0.1rem;
+    min-height: 1.65rem;
+}
+
+.mono-status-line {
+    font-family: monospace;
+    font-size: 0.68rem;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
 }
 
 .dimmed-field {

@@ -11,6 +11,7 @@ import {
 } from '../stores/modelsStore';
 import { useMossStore, type HfSpaceProfileKind } from '../stores/mossStore';
 import { usePollinationsStore } from '../stores/pollinationsStore';
+import { useFreellmStore, DEFAULT_FREELLM_BASE_URL } from '../stores/freellmStore';
 import { MOSS_DEFAULT_BASE_URL } from '../utils/mossLogic';
 import Dialog from 'primevue/dialog';
 import Button from 'primevue/button';
@@ -19,8 +20,6 @@ import InputNumber from 'primevue/inputnumber';
 import Textarea from 'primevue/textarea';
 import DataTable from 'primevue/datatable';
 import Column from 'primevue/column';
-import TabView from 'primevue/tabview';
-import TabPanel from 'primevue/tabpanel';
 import Select from 'primevue/select';
 import SelectButton from 'primevue/selectbutton';
 import ToggleSwitch from 'primevue/toggleswitch';
@@ -28,9 +27,11 @@ import Tag from 'primevue/tag';
 import { useConfirm } from 'primevue/useconfirm';
 import { useToast } from 'primevue/usetoast';
 
+export type ProviderSettingsSection = 'freellm' | 'pollinations' | 'moss' | 'colab' | 'custom' | 'builtin';
+
 const props = defineProps<{
     visible: boolean;
-    initialTab?: 'custom' | 'builtin' | 'pollinations' | 'moss';
+    initialTab?: ProviderSettingsSection;
 }>();
 
 const emit = defineEmits<{
@@ -40,17 +41,32 @@ const emit = defineEmits<{
 const modelsStore = useModelsStore();
 const mossStore = useMossStore();
 const pollinationsStore = usePollinationsStore();
+const freellmStore = useFreellmStore();
 const confirm = useConfirm();
 const toast = useToast();
 
-const activeTabIndex = ref(0);
+const activeSection = ref<ProviderSettingsSection>('freellm');
 const tokenInput = ref('');
 const pollinationsTokenInput = ref('');
+const freellmTokenInput = ref('');
+const freellmUrlDraft = ref(freellmStore.baseUrl);
+const freellmLoginEmail = ref('');
+const freellmLoginPassword = ref('');
+const freellmImportDraft = ref('');
 const colabRepoDraft = ref(modelsStore.colabRepoPath);
 const spaceUrlDraft = ref(mossStore.spaceBaseUrl);
 const spaceNameDraft = ref(mossStore.activeProfile.name);
 const spaceKindDraft = ref<HfSpaceProfileKind>(mossStore.activeProfile.kind);
 const spaceApiNameDraft = ref(mossStore.activeProfile.apiName);
+
+const providerNavItems: Array<{ id: ProviderSettingsSection; label: string; icon: string }> = [
+    { id: 'freellm', label: 'FreeLLMAPI', icon: 'pi pi-globe' },
+    { id: 'pollinations', label: 'Pollinations', icon: 'pi pi-sparkles' },
+    { id: 'moss', label: 'HF Spaces', icon: 'pi pi-cloud' },
+    { id: 'colab', label: 'Local Colab', icon: 'pi pi-server' },
+    { id: 'custom', label: 'Custom HTTP', icon: 'pi pi-sliders-h' },
+    { id: 'builtin', label: 'Community Proxy', icon: 'pi pi-box' },
+];
 
 const spaceKindOptions = [
     { label: 'MOSS-Image-SFT (9-arg)', value: 'moss_9arg' as HfSpaceProfileKind },
@@ -67,15 +83,10 @@ const syncSpaceDrafts = () => {
 };
 
 const syncInitialTab = () => {
-    if (props.initialTab === 'moss') {
-        activeTabIndex.value = 3;
-    } else if (props.initialTab === 'pollinations') {
-        activeTabIndex.value = 2;
-    } else if (props.initialTab === 'builtin') {
-        activeTabIndex.value = 1;
-    } else {
-        activeTabIndex.value = 0;
-    }
+    const valid: ProviderSettingsSection[] = ['freellm', 'pollinations', 'moss', 'colab', 'custom', 'builtin'];
+    activeSection.value = props.initialTab && valid.includes(props.initialTab)
+        ? props.initialTab
+        : 'freellm';
 };
 
 watch(
@@ -85,11 +96,16 @@ watch(
             syncInitialTab();
             syncSpaceDrafts();
             colabRepoDraft.value = modelsStore.colabRepoPath;
+            freellmUrlDraft.value = freellmStore.baseUrl;
             void mossStore.refreshTokenStatus();
             void pollinationsStore.refreshTokenStatus();
+            void freellmStore.refreshTokenStatus();
+            void modelsStore.initColabListeners();
         } else {
             tokenInput.value = '';
             pollinationsTokenInput.value = '';
+            freellmTokenInput.value = '';
+            freellmLoginPassword.value = '';
         }
     }
 );
@@ -106,6 +122,10 @@ const formatTokenSource = (source: string) => {
             return 'Env: MOSS_HF_TOKEN';
         case 'env_pollinations_api_key':
             return 'Env: POLLINATIONS_API_KEY';
+        case 'env_freellm_api_key':
+            return 'Env: FREELLM_API_KEY';
+        case 'env_freellm_key':
+            return 'Env: FREELLM_KEY';
         default:
             return 'Not configured';
     }
@@ -113,6 +133,119 @@ const formatTokenSource = (source: string) => {
 
 const tokenSourceLabel = computed(() => formatTokenSource(mossStore.tokenStatus.source));
 const pollinationsTokenSourceLabel = computed(() => formatTokenSource(pollinationsStore.tokenStatus.source));
+const freellmTokenSourceLabel = computed(() => formatTokenSource(freellmStore.tokenStatus.source));
+
+const handleSaveFreellmUrl = () => {
+    freellmStore.setBaseUrl(freellmUrlDraft.value);
+    freellmUrlDraft.value = freellmStore.baseUrl;
+    toast.add({ severity: 'success', summary: 'Saved', detail: 'FreeLLMAPI base URL updated.', life: 2000 });
+};
+
+const handleResetFreellmUrl = () => {
+    freellmUrlDraft.value = DEFAULT_FREELLM_BASE_URL;
+    freellmStore.setBaseUrl(DEFAULT_FREELLM_BASE_URL);
+};
+
+const handleSaveFreellmToken = async () => {
+    const trimmed = freellmTokenInput.value.trim();
+    if (!trimmed) {
+        toast.add({ severity: 'error', summary: 'Error', detail: 'Enter your FreeLLMAPI unified key first.', life: 2500 });
+        return;
+    }
+    try {
+        const status = await freellmStore.saveToken(trimmed);
+        freellmTokenInput.value = '';
+        toast.add({
+            severity: 'success',
+            summary: 'API Key Saved',
+            detail:
+                status.source === 'credential_manager'
+                    ? 'Stored securely in Windows Credential Manager.'
+                    : 'Stored in local fallback credential file.',
+            life: 2500,
+        });
+    } catch (e) {
+        toast.add({
+            severity: 'error',
+            summary: 'Save Failed',
+            detail: e instanceof Error ? e.message : String(e),
+            life: 3000,
+        });
+    }
+};
+
+const handleClearFreellmToken = async () => {
+    await freellmStore.clearToken();
+    freellmTokenInput.value = '';
+    toast.add({ severity: 'info', summary: 'Cleared', detail: 'Saved FreeLLMAPI key removed.', life: 2000 });
+};
+
+const handleSyncFreellmLogin = async () => {
+    freellmStore.setBaseUrl(freellmUrlDraft.value);
+    try {
+        const list = await freellmStore.syncViaLogin(freellmLoginEmail.value, freellmLoginPassword.value);
+        freellmLoginPassword.value = '';
+        toast.add({
+            severity: 'success',
+            summary: 'Catalog Synced',
+            detail: `Cached ${list.length} image model(s) from ${freellmStore.endpointHost}.`,
+            life: 3000,
+        });
+    } catch (e) {
+        freellmLoginPassword.value = '';
+        toast.add({
+            severity: 'error',
+            summary: 'Sync Failed',
+            detail: e instanceof Error ? e.message : String(e),
+            life: 4500,
+        });
+    }
+};
+
+const handleImportFreellmCatalog = () => {
+    try {
+        const list = freellmStore.importMediaCatalog(freellmImportDraft.value);
+        freellmImportDraft.value = '';
+        toast.add({
+            severity: 'success',
+            summary: 'Catalog Cached',
+            detail: `Imported and cached ${list.length} image model(s) locally.`,
+            life: 3000,
+        });
+    } catch (e) {
+        toast.add({
+            severity: 'error',
+            summary: 'Import Failed',
+            detail: e instanceof Error ? e.message : String(e),
+            life: 3500,
+        });
+    }
+};
+
+const colabServerRows = computed(() => [
+    { port: 2504, name: 'Z-Image-Turbo', script: 'run_zimage_colab_api.bat', url: 'http://127.0.0.1:2504' },
+    { port: 2505, name: 'Qwen-Image-2.1', script: 'run_qwen_colab_api.bat', url: 'http://127.0.0.1:2505' },
+    { port: 2506, name: 'MiniMax H3-Image', script: 'run_minimax_h3_colab_api.bat', url: 'http://127.0.0.1:2506' },
+]);
+
+const handleStopColabPort = async (port: number) => {
+    try {
+        const msg = await modelsStore.stopColabPort(port);
+        toast.add({ severity: 'info', summary: 'Stopped', detail: msg, life: 2500 });
+    } catch (e) {
+        toast.add({
+            severity: 'error',
+            summary: 'Stop Failed',
+            detail: e instanceof Error ? e.message : String(e),
+            life: 3000,
+        });
+    }
+};
+
+const handleStopAllColab = async () => {
+    await modelsStore.stopAllColab();
+    toast.add({ severity: 'info', summary: 'Stopped All', detail: 'Stopped managed background Colab processes.', life: 2500 });
+};
 
 const handleSavePollinationsToken = async () => {
     const trimmed = pollinationsTokenInput.value.trim();
@@ -556,159 +689,141 @@ const restoreColabModels = () => {
 </script>
 
 <template>
-    <Dialog :visible="props.visible" @update:visible="emit('update:visible', $event)" header="Manage Models" modal
-        maximizable :style="{ width: '880px', maxWidth: '100vw' }">
-        <TabView v-model:activeIndex="activeTabIndex">
-            <!-- Tab 1: Custom Models -->
-            <TabPanel value="custom" header="Custom Models">
-                <div class="toolbar mb-3">
-                    <Button label="New Model" icon="pi pi-plus" size="small" @click="openAddDialog" />
-                    <Button label="Restore ColabImageAPI Models" icon="pi pi-refresh" size="small" severity="secondary"
-                        outlined @click="restoreColabModels" />
-                </div>
+    <Dialog :visible="props.visible" @update:visible="emit('update:visible', $event)" header="Manage Providers & Models" modal
+        maximizable :style="{ width: '920px', maxWidth: '100vw' }">
+        <div class="settings-shell">
+            <!-- Left Navigation Rail -->
+            <nav class="settings-rail" aria-label="Image Providers">
+                <button
+                    v-for="item in providerNavItems"
+                    :key="item.id"
+                    type="button"
+                    class="rail-item"
+                    :class="{ active: activeSection === item.id }"
+                    @click="activeSection = item.id"
+                    :data-testid="`settings-nav-${item.id}`"
+                >
+                    <i :class="item.icon"></i>
+                    <span>{{ item.label }}</span>
+                </button>
+            </nav>
 
-                <DataTable :value="customModels" size="small" v-if="customModels.length > 0" scrollable>
-                    <Column header="Active" style="width: 4.5rem;">
-                        <template #body="{ data }">
-                            <ToggleSwitch :modelValue="data.enabled"
-                                @update:modelValue="(val: boolean) => toggleCustomModel(data, val)" />
-                        </template>
-                    </Column>
-                    <Column field="name" header="Name" style="min-width: 11rem;">
-                        <template #body="{ data }">
-                            <span class="model-name-cell">{{ data.name }}</span>
-                        </template>
-                    </Column>
-                    <Column header="Endpoint" style="min-width: 15rem;">
-                        <template #body="{ data }">
-                            <div class="endpoint-cell">
-                                <Tag :value="data.method" severity="info" class="mini-tag" />
-                                <Tag v-if="isColabLocalUrl(data.url)"
-                                    :value="getColabHealthTag(data.url) || 'local'"
-                                    :severity="getColabHealthTag(data.url) === 'online' ? 'success' : 'secondary'"
-                                    class="mini-tag" />
-                                <span class="url-text" :title="data.url">{{ data.url }}</span>
-                            </div>
-                        </template>
-                    </Column>
-                    <Column header="Output" style="min-width: 11rem;">
-                        <template #body="{ data }">
-                            <div class="output-cell">
-                                <Tag :value="data.responseType === 'image' ? 'Direct Image' : 'JSON'"
-                                    :severity="data.responseType === 'image' ? 'warn' : 'success'" class="mini-tag" />
-                                <span class="field-hint" v-if="data.responseType === 'json'">
-                                    img: <code>{{ data.imageField || 'auto' }}</code>
-                                </span>
-                                <span class="field-hint" v-if="data.errorField">
-                                    err: <code>{{ data.errorField }}</code>
-                                </span>
-                            </div>
-                        </template>
-                    </Column>
-                    <Column header="Actions" style="width: 8.5rem;">
-                        <template #body="{ data }">
-                            <div class="action-buttons">
-                                <Button icon="pi pi-copy" size="small" severity="secondary" text
-                                    @click="duplicateModel(data)" v-tooltip.top="'Duplicate'" />
-                                <Button icon="pi pi-pencil" size="small" severity="secondary" text
-                                    @click="openEditDialog(data)" v-tooltip.top="'Edit'" />
-                                <Button icon="pi pi-trash" size="small" severity="danger" text
-                                    @click="deleteModel(data)" v-tooltip.top="'Delete'" />
-                            </div>
-                        </template>
-                    </Column>
-                </DataTable>
+            <!-- Right Content Pane -->
+            <div class="settings-content">
+                <!-- Section: FreeLLMAPI -->
+                <section v-if="activeSection === 'freellm'" class="moss-settings">
+                    <div class="section-header">
+                        <h3>FreeLLMAPI</h3>
+                        <p class="builtin-intro">
+                            Connect to your self-hosted FreeLLMAPI gateway (default <code>freellm.caliverse.com</code>).
+                            Image generation uses your unified <code>/v1</code> Bearer key stored in Windows Credential Manager,
+                            while available image models are cached locally.
+                        </p>
+                    </div>
 
-                <div v-else class="empty-state">
-                    <i class="pi pi-server"></i>
-                    <p>No custom models yet. Create one or restore the ColabImageAPI presets.</p>
-                </div>
+                    <div class="form-field">
+                        <label>Server Base URL</label>
+                        <div class="moss-inline-row">
+                            <InputText v-model="freellmUrlDraft" class="flex-1 mono-input"
+                                placeholder="https://freellm.caliverse.com" />
+                            <Button label="Save URL" size="small" severity="secondary" @click="handleSaveFreellmUrl" />
+                            <Button label="Default" size="small" severity="secondary" text @click="handleResetFreellmUrl" />
+                        </div>
+                    </div>
 
-                <!-- Option C: Local ColabImageAPI Companion Bar -->
-                <div class="colab-companion-box mt-3">
+                    <div class="form-field">
+                        <div class="label-with-tools">
+                            <label>Unified API Key</label>
+                            <Tag :value="freellmTokenSourceLabel"
+                                :severity="freellmStore.tokenStatus.configured ? 'success' : 'warn'" />
+                        </div>
+                        <div class="moss-inline-row">
+                            <InputText v-model="freellmTokenInput" type="password" autocomplete="off"
+                                class="flex-1 mono-input" placeholder="freellmapi-... or sk-cp-..." />
+                            <Button label="Save Key" icon="pi pi-key" size="small" @click="handleSaveFreellmToken" />
+                            <Button label="Clear" icon="pi pi-trash" size="small" severity="danger" outlined
+                                :disabled="!freellmStore.tokenStatus.configured" @click="handleClearFreellmToken" />
+                        </div>
+                    </div>
+
+                    <div class="form-field">
+                        <label>Custom Model ID Override (optional)</label>
+                        <InputText v-model="freellmStore.customModelId" class="mono-input"
+                            placeholder="Leave blank to use Auto or cached model selection" fluid />
+                    </div>
+
+                    <div class="section-divider"></div>
+
                     <div class="label-with-tools">
-                        <strong>Local ColabImageAPI Companion (:2504 / :2505 / :2506)</strong>
-                        <Button label="Check Health" icon="pi pi-heart" size="small" severity="secondary" outlined
-                            @click="handleCheckAllColabHealth" />
+                        <div>
+                            <label style="font-weight: 600;">Cached Image Models ({{ freellmStore.cachedModels.length }})</label>
+                            <span class="hint" style="margin-left: 0.5rem;" v-if="freellmStore.lastSyncedAt">
+                                Synced {{ new Date(freellmStore.lastSyncedAt).toLocaleString() }}
+                            </span>
+                        </div>
+                        <Button label="Clear Cache" size="small" severity="secondary" text
+                            :disabled="freellmStore.cachedModels.length === 0" @click="freellmStore.clearCachedModels()" />
                     </div>
-                    <p class="hint" style="margin: 0.3rem 0 0.5rem;">
-                        Requires local Python servers from <code>github.com/manh9011/ColabImageAPI</code> running on your PC or GPU VM tunnel.
+
+                    <DataTable v-if="freellmStore.cachedModels.length > 0" :value="freellmStore.cachedModels"
+                        size="small" scrollable scrollHeight="180px">
+                        <Column header="Model ID" style="min-width: 12rem;">
+                            <template #body="{ data }">
+                                <code class="url-text">{{ data.modelId }}</code>
+                            </template>
+                        </Column>
+                        <Column field="displayName" header="Name" style="min-width: 10rem;" />
+                        <Column header="Platform" style="width: 7rem;">
+                            <template #body="{ data }">
+                                <Tag :value="data.platform" severity="info" class="mini-tag" />
+                            </template>
+                        </Column>
+                        <Column header="Status" style="width: 6.5rem;">
+                            <template #body="{ data }">
+                                <Tag :value="data.enabled ? (data.keyCount > 0 || data.platform === 'pollinations' || data.platform === 'aihorde' ? 'Ready' : 'No Key') : 'Disabled'"
+                                    :severity="data.enabled ? 'success' : 'secondary'" class="mini-tag" />
+                            </template>
+                        </Column>
+                    </DataTable>
+                    <p v-else class="hint" style="margin: 0;">
+                        No catalog cached yet. <code>auto</code> already routes across enabled image models on generation.
                     </p>
-                    <div class="moss-inline-row mb-2">
-                        <InputText v-model="colabRepoDraft" class="flex-1 mono-input"
-                            placeholder="Local ColabImageAPI folder, e.g. E:\Tools\ColabImageAPI" />
-                        <Button label="Save Folder" size="small" severity="secondary" @click="handleSaveColabPath" />
+
+                    <div class="section-divider"></div>
+
+                    <div class="form-field">
+                        <label>Sync Image Models via Dashboard Login (<code>/api/media</code>)</label>
+                        <div class="moss-inline-row">
+                            <InputText v-model="freellmLoginEmail" placeholder="Dashboard email" class="flex-1" />
+                            <InputText v-model="freellmLoginPassword" type="password" autocomplete="off"
+                                placeholder="Dashboard password (never stored)" class="flex-1" />
+                            <Button label="Sync Models" icon="pi pi-refresh" size="small"
+                                :loading="freellmStore.isSyncing" @click="handleSyncFreellmLogin" />
+                        </div>
                     </div>
-                    <div class="moss-footer-actions">
-                        <Button label="Start Z-Image (:2504)" icon="pi pi-play" size="small" severity="secondary"
-                            outlined @click="handleLaunchColab('run_zimage_colab_api.bat')" />
-                        <Tag :value="`2504: ${getColabHealthTag('http://127.0.0.1:2504')}`"
-                            :severity="getColabHealthTag('http://127.0.0.1:2504') === 'online' ? 'success' : 'secondary'" />
-                        <Button label="Start Qwen (:2505)" icon="pi pi-play" size="small" severity="secondary"
-                            outlined @click="handleLaunchColab('run_qwen_colab_api.bat')" />
-                        <Tag :value="`2505: ${getColabHealthTag('http://127.0.0.1:2505')}`"
-                            :severity="getColabHealthTag('http://127.0.0.1:2505') === 'online' ? 'success' : 'secondary'" />
-                        <Button label="Start MiniMax (:2506)" icon="pi pi-play" size="small" severity="secondary"
-                            outlined @click="handleLaunchColab('run_minimax_h3_colab_api.bat')" />
-                        <Tag :value="`2506: ${getColabHealthTag('http://127.0.0.1:2506')}`"
-                            :severity="getColabHealthTag('http://127.0.0.1:2506') === 'online' ? 'success' : 'secondary'" />
+
+                    <div class="form-field">
+                        <label>Or Import <code>/api/media</code> JSON / Model IDs (for OIDC / SSO dashboards)</label>
+                        <div class="moss-inline-row" style="align-items: flex-start;">
+                            <Textarea v-model="freellmImportDraft" rows="2" class="flex-1 mono-input"
+                                placeholder='Paste JSON from /api/media or comma/newline model IDs (e.g. flux, sdxl)' />
+                            <Button label="Import" icon="pi pi-download" size="small" severity="secondary"
+                                @click="handleImportFreellmCatalog" />
+                        </div>
                     </div>
-                    <small class="hint" v-if="modelsStore.colabStatusDetail" style="display: block; margin-top: 0.4rem;">
-                        {{ modelsStore.colabStatusDetail }}
-                    </small>
-                </div>
-            </TabPanel>
+                </section>
 
-            <!-- Tab 2: Built-in Models -->
-            <TabPanel value="builtin" header="Built-in Models">
-                <p class="builtin-intro">
-                    Enable or disable the 2 Community Proxy built-in models. Models with provider restrictions are marked below.
-                </p>
-
-                <DataTable :value="builtInModels" size="small">
-                    <Column header="Active" style="width: 4.5rem;">
-                        <template #body="{ data }">
-                            <ToggleSwitch :modelValue="data.enabled"
-                                @update:modelValue="(val: boolean) => toggleBuiltInModel(data.id, val)" />
-                        </template>
-                    </Column>
-                    <Column header="Model Name" style="min-width: 12rem;">
-                        <template #body="{ data }">
-                            <div class="endpoint-cell">
-                                <span>{{ data.name }}</span>
-                                <Tag v-if="data.deprecated" value="DEPRECATED" severity="danger" class="mini-tag" />
-                                <Tag v-else-if="data.sfwOnly" value="SFW Only" severity="warn" class="mini-tag" />
-                            </div>
-                        </template>
-                    </Column>
-                    <Column header="ID" style="width: 6rem;">
-                        <template #body="{ data }">
-                            <code>{{ data.id }}</code>
-                        </template>
-                    </Column>
-                    <Column header="Notes" style="min-width: 14rem;">
-                        <template #body="{ data }">
-                            <span class="hint">{{ data.note || 'Working via Community Proxy.' }}</span>
-                        </template>
-                    </Column>
-                    <Column header="Status" style="width: 6.5rem;">
-                        <template #body="{ data }">
-                            <Tag :value="data.enabled ? 'Enabled' : 'Disabled'"
-                                :severity="data.enabled ? 'success' : 'secondary'" />
-                        </template>
-                    </Column>
-                </DataTable>
-            </TabPanel>
-
-            <!-- Tab 3: Pollinations Direct -->
-            <TabPanel value="pollinations" header="Pollinations Direct">
-                <div class="moss-settings">
-                    <p class="builtin-intro">
-                        Connect directly to <code>gen.pollinations.ai</code> using your personal API key from
-                        <code>enter.pollinations.ai</code>. Keys are stored in Windows Credential Manager (never in
-                        <code>localStorage</code>) and unlock <code>flux</code>, <code>flux.2-klein-4b</code>,
-                        <code>z-image-turbo</code>, negative prompts, and <code>safe=false</code>.
-                    </p>
+                <!-- Section: Pollinations Direct -->
+                <section v-else-if="activeSection === 'pollinations'" class="moss-settings">
+                    <div class="section-header">
+                        <h3>Pollinations Direct</h3>
+                        <p class="builtin-intro">
+                            Connect directly to <code>gen.pollinations.ai</code> using your personal API key from
+                            <code>enter.pollinations.ai</code>. Keys are stored in Windows Credential Manager (never in
+                            <code>localStorage</code>) and unlock <code>flux</code>, <code>flux.2-klein-4b</code>,
+                            <code>z-image-turbo</code>, negative prompts, and <code>safe=false</code>.
+                        </p>
+                    </div>
 
                     <div class="form-field">
                         <div class="label-with-tools">
@@ -762,17 +877,18 @@ const restoreColabModels = () => {
                             <span class="hint">Prompt Enhance</span>
                         </div>
                     </div>
-                </div>
-            </TabPanel>
+                </section>
 
-            <!-- Tab 4: HF Spaces -->
-            <TabPanel value="moss" header="HF Spaces">
-                <div class="moss-settings">
-                    <p class="builtin-intro">
-                        Connect to your private <code>MOSS-Image-SFT</code> Space or any custom Hugging Face Gradio
-                        Flux / SDXL ZeroGPU Space using your shared Hugging Face token. See
-                        <code>docs/HF_FLUX_SPACE_TEMPLATE.md</code> to deploy your own open Flux Space.
-                    </p>
+                <!-- Section: HF Spaces -->
+                <section v-else-if="activeSection === 'moss'" class="moss-settings">
+                    <div class="section-header">
+                        <h3>HF Spaces</h3>
+                        <p class="builtin-intro">
+                            Connect to your private <code>MOSS-Image-SFT</code> Space or any custom Hugging Face Gradio
+                            Flux / SDXL ZeroGPU Space using your shared Hugging Face token. See
+                            <code>docs/HF_FLUX_SPACE_TEMPLATE.md</code> to deploy your own open Flux Space.
+                        </p>
+                    </div>
 
                     <div class="form-field">
                         <label>Space Profile</label>
@@ -869,9 +985,189 @@ const restoreColabModels = () => {
                             text @click="handleResetLedger" />
                         <span class="hint" v-if="mossStore.statusDetail">{{ mossStore.statusDetail }}</span>
                     </div>
-                </div>
-            </TabPanel>
-        </TabView>
+                </section>
+
+                <!-- Section: Local ColabImageAPI -->
+                <section v-else-if="activeSection === 'colab'" class="moss-settings">
+                    <div class="section-header">
+                        <h3>Local ColabImageAPI (:2504 / :2505 / :2506)</h3>
+                        <p class="builtin-intro">
+                            Runs <code>zimage_colab_api.py</code>, <code>qwen_colab_api.py</code>, and
+                            <code>minimax_h3_colab_api.py</code> headlessly in the background without opening CMD windows.
+                            Startup logs are stored temporarily and deleted automatically once the server responds ready.
+                        </p>
+                    </div>
+
+                    <div class="form-field">
+                        <label>ColabImageAPI Repository Folder</label>
+                        <div class="moss-inline-row">
+                            <InputText v-model="colabRepoDraft" class="flex-1 mono-input"
+                                placeholder="e.g. e:\tmp\colabimageapi" />
+                            <Button label="Save Folder" size="small" severity="secondary" @click="handleSaveColabPath" />
+                        </div>
+                    </div>
+
+                    <div class="moss-inline-row">
+                        <ToggleSwitch v-model="modelsStore.colabSharedSession" />
+                        <span class="hint">
+                            Share one Google Colab T4 VM across all 3 models (<code>--session shared-colab-gpu --keep-session</code>, no extra GPU cost)
+                        </span>
+                    </div>
+
+                    <div class="toolbar">
+                        <Button label="Check All Health" icon="pi pi-heart" size="small" severity="secondary" outlined
+                            @click="handleCheckAllColabHealth" />
+                        <Button label="Stop All Background" icon="pi pi-stop" size="small" severity="danger" outlined
+                            :disabled="modelsStore.colabManagedPorts.length === 0" @click="handleStopAllColab" />
+                    </div>
+
+                    <DataTable :value="colabServerRows" size="small">
+                        <Column field="name" header="Model Server" style="min-width: 10rem;" />
+                        <Column header="Port" style="width: 5.5rem;">
+                            <template #body="{ data }">
+                                <code>:{{ data.port }}</code>
+                            </template>
+                        </Column>
+                        <Column header="Health" style="width: 7.5rem;">
+                            <template #body="{ data }">
+                                <Tag :value="getColabHealthTag(data.url) || 'unknown'"
+                                    :severity="getColabHealthTag(data.url) === 'online' ? 'success' : getColabHealthTag(data.url) === 'checking' ? 'warn' : 'secondary'" />
+                            </template>
+                        </Column>
+                        <Column header="Background Control" style="min-width: 11rem;">
+                            <template #body="{ data }">
+                                <div class="moss-inline-row">
+                                    <Button label="Start" icon="pi pi-play" size="small" severity="secondary" outlined
+                                        @click="handleLaunchColab(data.script)" />
+                                    <Button label="Stop" icon="pi pi-stop" size="small" severity="danger" text
+                                        :disabled="!modelsStore.colabManagedPorts.includes(data.port)"
+                                        @click="handleStopColabPort(data.port)" />
+                                </div>
+                            </template>
+                        </Column>
+                    </DataTable>
+
+                    <div v-if="Object.keys(modelsStore.colabLogs).length > 0" class="colab-tail-box">
+                        <div v-for="(line, port) in modelsStore.colabLogs" :key="port" class="hint mono-input">
+                            [:{{ port }}] {{ line }}
+                        </div>
+                    </div>
+                    <small class="hint" v-if="modelsStore.colabStatusDetail">
+                        {{ modelsStore.colabStatusDetail }}
+                    </small>
+                </section>
+
+                <!-- Section: Custom HTTP -->
+                <section v-else-if="activeSection === 'custom'" class="moss-settings">
+                    <div class="section-header">
+                        <h3>Custom HTTP Endpoints</h3>
+                        <p class="builtin-intro">
+                            Configure OpenAI-compatible or local REST image endpoints (including ColabImageAPI presets).
+                        </p>
+                    </div>
+
+                    <div class="toolbar">
+                        <Button label="New Model" icon="pi pi-plus" size="small" @click="openAddDialog" />
+                        <Button label="Restore ColabImageAPI Models" icon="pi pi-refresh" size="small" severity="secondary"
+                            outlined @click="restoreColabModels" />
+                    </div>
+
+                    <DataTable :value="customModels" size="small" v-if="customModels.length > 0" scrollable>
+                        <Column header="Active" style="width: 4.5rem;">
+                            <template #body="{ data }">
+                                <ToggleSwitch :modelValue="data.enabled"
+                                    @update:modelValue="(val: boolean) => toggleCustomModel(data, val)" />
+                            </template>
+                        </Column>
+                        <Column field="name" header="Name" style="min-width: 10rem;">
+                            <template #body="{ data }">
+                                <span class="model-name-cell">{{ data.name }}</span>
+                            </template>
+                        </Column>
+                        <Column header="Endpoint" style="min-width: 13rem;">
+                            <template #body="{ data }">
+                                <div class="endpoint-cell">
+                                    <Tag :value="data.method" severity="info" class="mini-tag" />
+                                    <Tag v-if="isColabLocalUrl(data.url)"
+                                        :value="getColabHealthTag(data.url) || 'local'"
+                                        :severity="getColabHealthTag(data.url) === 'online' ? 'success' : 'secondary'"
+                                        class="mini-tag" />
+                                    <span class="url-text" :title="data.url">{{ data.url }}</span>
+                                </div>
+                            </template>
+                        </Column>
+                        <Column header="Output" style="min-width: 9rem;">
+                            <template #body="{ data }">
+                                <div class="output-cell">
+                                    <Tag :value="data.responseType === 'image' ? 'Direct Image' : 'JSON'"
+                                        :severity="data.responseType === 'image' ? 'warn' : 'success'" class="mini-tag" />
+                                </div>
+                            </template>
+                        </Column>
+                        <Column header="Actions" style="width: 7.5rem;">
+                            <template #body="{ data }">
+                                <div class="action-buttons">
+                                    <Button icon="pi pi-copy" size="small" severity="secondary" text
+                                        @click="duplicateModel(data)" v-tooltip.top="'Duplicate'" />
+                                    <Button icon="pi pi-pencil" size="small" severity="secondary" text
+                                        @click="openEditDialog(data)" v-tooltip.top="'Edit'" />
+                                    <Button icon="pi pi-trash" size="small" severity="danger" text
+                                        @click="deleteModel(data)" v-tooltip.top="'Delete'" />
+                                </div>
+                            </template>
+                        </Column>
+                    </DataTable>
+
+                    <div v-else class="empty-state">
+                        <i class="pi pi-server"></i>
+                        <p>No custom models yet. Create one or restore the ColabImageAPI presets.</p>
+                    </div>
+                </section>
+
+                <!-- Section: Community Proxy Built-in Models -->
+                <section v-else class="moss-settings">
+                    <div class="section-header">
+                        <h3>Community Proxy Built-in Models</h3>
+                        <p class="builtin-intro">
+                            Enable or disable the 2 Community Proxy built-in models. Models with provider restrictions are marked below.
+                        </p>
+                    </div>
+
+                    <DataTable :value="builtInModels" size="small">
+                        <Column header="Active" style="width: 4.5rem;">
+                            <template #body="{ data }">
+                                <ToggleSwitch :modelValue="data.enabled"
+                                    @update:modelValue="(val: boolean) => toggleBuiltInModel(data.id, val)" />
+                            </template>
+                        </Column>
+                        <Column header="Model Name" style="min-width: 11rem;">
+                            <template #body="{ data }">
+                                <div class="endpoint-cell">
+                                    <span>{{ data.name }}</span>
+                                    <Tag v-if="data.sfwOnly" value="SFW Only" severity="warn" class="mini-tag" />
+                                </div>
+                            </template>
+                        </Column>
+                        <Column header="ID" style="width: 5.5rem;">
+                            <template #body="{ data }">
+                                <code>{{ data.id }}</code>
+                            </template>
+                        </Column>
+                        <Column header="Notes" style="min-width: 12rem;">
+                            <template #body="{ data }">
+                                <span class="hint">{{ data.note || 'Working via Community Proxy.' }}</span>
+                            </template>
+                        </Column>
+                        <Column header="Status" style="width: 6.5rem;">
+                            <template #body="{ data }">
+                                <Tag :value="data.enabled ? 'Enabled' : 'Disabled'"
+                                    :severity="data.enabled ? 'success' : 'secondary'" />
+                            </template>
+                        </Column>
+                    </DataTable>
+                </section>
+            </div>
+        </div>
     </Dialog>
 
     <!-- Edit/Add Custom Model Dialog -->
@@ -1158,10 +1454,80 @@ const restoreColabModels = () => {
     flex-wrap: wrap;
 }
 
-.colab-companion-box {
-    padding: 0.75rem 0.9rem;
-    border-radius: 8px;
+.settings-shell {
+    display: flex;
+    gap: 1rem;
+    min-height: 430px;
+}
+
+.settings-rail {
+    width: 176px;
+    flex-shrink: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    padding-right: 0.75rem;
+    border-right: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.rail-item {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    padding: 0.55rem 0.7rem;
+    border-radius: 6px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--p-surface-300);
+    font-size: 0.84rem;
+    font-weight: 500;
+    text-align: left;
+    cursor: pointer;
+    transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.rail-item:hover {
+    background: rgba(255, 255, 255, 0.04);
+    color: var(--p-surface-0);
+}
+
+.rail-item:focus-visible {
+    outline: 2px solid var(--p-primary-400);
+    outline-offset: 1px;
+}
+
+.rail-item.active {
     background: var(--p-surface-800);
-    border: 1px solid var(--p-surface-700);
+    border-color: rgba(255, 255, 255, 0.1);
+    color: var(--p-primary-300);
+    font-weight: 600;
+}
+
+.settings-content {
+    flex: 1;
+    min-width: 0;
+    overflow-y: auto;
+    padding-right: 0.25rem;
+}
+
+.section-header h3 {
+    margin: 0 0 0.35rem 0;
+    font-size: 1rem;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    color: var(--p-surface-0);
+}
+
+.section-divider {
+    height: 1px;
+    background: rgba(255, 255, 255, 0.08);
+    margin: 0.15rem 0;
+}
+
+.colab-tail-box {
+    padding: 0.55rem 0.7rem;
+    border-radius: 6px;
+    background: var(--p-surface-900);
+    border: 1px solid rgba(255, 255, 255, 0.08);
 }
 </style>

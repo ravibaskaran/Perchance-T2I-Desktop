@@ -1,0 +1,227 @@
+import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { createApp, nextTick } from 'vue';
+import { createPinia, setActivePinia } from 'pinia';
+import { mount, flushPromises } from '@vue/test-utils';
+import PrimeVue from 'primevue/config';
+import Tooltip from 'primevue/tooltip';
+import { localStoragePlugin } from '../persistencePlugin';
+import {
+    useFreellmStore,
+    parseFreeLlmCatalogImport,
+    normalizeFreeLlmUrlInput,
+} from '../../stores/freellmStore';
+import { useModelsStore } from '../../stores/modelsStore';
+import { useGeneratorStore } from '../../stores/generatorStore';
+import * as imageCache from '../imageCache';
+import ControlPanel from '../../components/ControlPanel.vue';
+import ModelManager from '../../components/ModelManager.vue';
+
+const invokeMock = vi.fn();
+const listenMock = vi.fn(async () => () => {});
+
+vi.mock('@tauri-apps/api/core', () => ({
+    invoke: (cmd: string, args?: unknown) => invokeMock(cmd, args),
+}));
+
+vi.mock('@tauri-apps/api/event', () => ({
+    listen: () => listenMock(),
+}));
+
+vi.mock('primevue/usetoast', () => ({
+    useToast: () => ({ add: vi.fn() }),
+}));
+
+vi.mock('primevue/useconfirm', () => ({
+    useConfirm: () => ({ require: vi.fn() }),
+}));
+
+describe('FreeLLMAPI, headless shared Colab, and scalable provider UI', () => {
+    beforeEach(() => {
+        const pinia = createPinia();
+        pinia.use(localStoragePlugin);
+        createApp({}).use(pinia);
+        setActivePinia(pinia);
+        localStorage.clear();
+        vi.restoreAllMocks();
+        invokeMock.mockReset();
+        listenMock.mockClear();
+        (window as any).__TAURI_INTERNALS__ = {};
+        Object.defineProperty(window, 'matchMedia', {
+            writable: true,
+            configurable: true,
+            value: vi.fn().mockImplementation((query: string) => ({
+                matches: false,
+                media: query,
+                onchange: null,
+                addListener: vi.fn(),
+                removeListener: vi.fn(),
+                addEventListener: vi.fn(),
+                removeEventListener: vi.fn(),
+                dispatchEvent: vi.fn(),
+            })),
+        });
+        if (!globalThis.ResizeObserver) {
+            globalThis.ResizeObserver = class ResizeObserver {
+                observe() {}
+                unobserve() {}
+                disconnect() {}
+            } as unknown as typeof ResizeObserver;
+        }
+    });
+
+    it('normalizes FreeLLMAPI URL and imports/caches modality=image catalog without persisting secrets', async () => {
+        expect(normalizeFreeLlmUrlInput('https://freellm.caliverse.com/v1/')).toBe('https://freellm.caliverse.com');
+
+        const imported = parseFreeLlmCatalogImport(
+            JSON.stringify({
+                models: [
+                    {
+                        id: 10,
+                        platform: 'cloudflare',
+                        modelId: '@cf/black-forest-labs/flux-1-schnell',
+                        displayName: 'Flux 1 Schnell',
+                        modality: 'image',
+                        enabled: true,
+                        keyCount: 1,
+                        isCustom: false,
+                    },
+                    {
+                        id: 11,
+                        platform: 'huggingface',
+                        modelId: 'wan-2',
+                        displayName: 'Wan Video',
+                        modality: 'video',
+                        enabled: true,
+                        keyCount: 1,
+                        isCustom: false,
+                    },
+                ],
+            })
+        );
+        expect(imported).toHaveLength(1);
+        expect(imported[0].modelId).toBe('@cf/black-forest-labs/flux-1-schnell');
+
+        const secretKey = 'freellmapi-secret-test-key-xyz';
+        invokeMock.mockImplementation(async (cmd: string, args: any) => {
+            if (cmd === 'freellm_set_token') {
+                return { configured: true, source: 'credential_manager', keyringAvailable: true };
+            }
+            if (cmd === 'freellm_generate') {
+                expect(args.request.baseUrl).toBe('https://freellm.caliverse.com');
+                expect(args.request.model).toBe('auto');
+                return {
+                    images: [
+                        {
+                            base64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
+                            mimeType: 'image/png',
+                        },
+                    ],
+                    model: '@cf/black-forest-labs/flux-1-schnell',
+                    provider: 'cloudflare',
+                    routedVia: 'cloudflare/@cf/black-forest-labs/flux-1-schnell',
+                };
+            }
+            return { configured: true, source: 'credential_manager', keyringAvailable: true };
+        });
+
+        vi.spyOn(imageCache, 'saveToCache').mockResolvedValue();
+        vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock-freellm-1');
+
+        const freellmStore = useFreellmStore();
+        await nextTick();
+        await freellmStore.saveToken(secretKey);
+        freellmStore.importMediaCatalog('flux, sdxl');
+        freellmStore.selectedModelId = 'auto';
+        await nextTick();
+        await flushPromises();
+
+        const persisted = localStorage.getItem('freellm') || '';
+        expect(persisted).not.toContain(secretKey);
+        expect(persisted).toContain('flux');
+
+        const genStore = useGeneratorStore();
+        genStore.config.provider = 'freellm';
+        genStore.config.prompt = 'dramatic skyline';
+        genStore.config.artStyle = 'No Style';
+        genStore.config.count = 1;
+        await genStore.generate();
+
+        const img = genStore.selectedImage;
+        expect(img?.status).toBe('completed');
+        expect(img?.snapshot?.provider).toBe('freellm');
+        expect(img?.snapshot?.modelName).toBe('@cf/black-forest-labs/flux-1-schnell (cloudflare)');
+        expect(img?.snapshot?.endpointLabel).toBe('cloudflare/@cf/black-forest-labs/flux-1-schnell');
+    });
+
+    it('launches Colab servers headlessly with sharedSession=true and serializes cross-port GPU tasks', async () => {
+        invokeMock.mockResolvedValue({
+            port: 2505,
+            pid: 12345,
+            sharedSession: true,
+            message: 'Started qwen_colab_api.py silently on :2505',
+        });
+
+        const modelsStore = useModelsStore();
+        modelsStore.setColabRepoPath('E:\\tmp\\colabimageapi');
+        modelsStore.colabSharedSession = true;
+
+        await modelsStore.launchColabScript('run_qwen_colab_api.bat');
+        expect(invokeMock).toHaveBeenCalledWith('colab_start_server', {
+            repoPath: 'E:\\tmp\\colabimageapi',
+            scriptName: 'run_qwen_colab_api.bat',
+            sharedSession: true,
+        });
+
+        // Verify cross-port GPU lock prevents overlapping tasks
+        let active = 0;
+        let maxActive = 0;
+        await Promise.all([
+            modelsStore.runWithColabLock(async () => {
+                active++;
+                maxActive = Math.max(maxActive, active);
+                await new Promise((r) => setTimeout(r, 15));
+                active--;
+            }),
+            modelsStore.runWithColabLock(async () => {
+                active++;
+                maxActive = Math.max(maxActive, active);
+                await new Promise((r) => setTimeout(r, 10));
+                active--;
+            }),
+        ]);
+        expect(maxActive).toBe(1);
+    });
+
+    it('renders cascading provider dropdown and 2-pane settings navigation rail cleanly', async () => {
+        invokeMock.mockResolvedValue({ configured: false, source: 'none', keyringAvailable: true });
+
+        const cp = mount(ControlPanel, {
+            global: {
+                plugins: [PrimeVue],
+                directives: { tooltip: Tooltip },
+            },
+        });
+        await flushPromises();
+
+        expect(cp.find('[data-testid="provider-switcher"]').exists()).toBe(true);
+        const genStore = useGeneratorStore();
+        genStore.config.provider = 'freellm';
+        await flushPromises();
+
+        expect(cp.get('[data-testid="provider-subtitle"]').text()).toContain('freellm.caliverse.com');
+        expect(cp.find('[data-testid="freellm-model-row"]').exists()).toBe(true);
+        expect(cp.get('[data-testid="freellm-block-banner"]').text()).toContain('FreeLLMAPI key not configured');
+
+        const mm = mount(ModelManager, {
+            props: { visible: true, initialTab: 'colab' },
+            global: {
+                plugins: [PrimeVue],
+                directives: { tooltip: Tooltip },
+                stubs: { teleport: true },
+            },
+        });
+        await flushPromises();
+        expect(mm.find('[data-testid="settings-nav-freellm"]').exists()).toBe(true);
+        expect(mm.find('[data-testid="settings-nav-colab"]').exists()).toBe(true);
+    });
+});

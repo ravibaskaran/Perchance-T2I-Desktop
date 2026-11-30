@@ -8,7 +8,7 @@ export function localStoragePlugin(context: PiniaPluginContext) {
     const { store } = context;
 
     // List of store IDs that should be persisted (tokens are NEVER stored here)
-    const persistedStores = ['styles', 'generator', 'models', 'moss', 'pollinations'];
+    const persistedStores = ['styles', 'generator', 'models', 'moss', 'pollinations', 'freellm'];
 
     if (!persistedStores.includes(store.$id)) {
         return;
@@ -24,14 +24,17 @@ export function localStoragePlugin(context: PiniaPluginContext) {
         }
     }
 
-    // Subscribe to store changes and save to localStorage
-    store.$subscribe((_mutation, state) => {
-        try {
-            // specifically for generator store, we might want to ensure we don't save excessive data
-            // but the previous plugin saved everything, so we'll stick to that for now to maintain behavior
-            localStorage.setItem(store.$id, JSON.stringify(state));
-        } catch (error) {
-            console.error(`Failed to save state for store ${store.$id}:`, error);
-        }
-    });
+    // Subscribe to store changes and save immediately to localStorage
+    store.$subscribe(
+        (_mutation, state) => {
+            try {
+                // specifically for generator store, we might want to ensure we don't save excessive data
+                // but the previous plugin saved everything, so we'll stick to that for now to maintain behavior
+                localStorage.setItem(store.$id, JSON.stringify(state));
+            } catch (error) {
+                console.error(`Failed to save state for store ${store.$id}:`, error);
+            }
+        },
+        { flush: 'sync' }
+    );
 }

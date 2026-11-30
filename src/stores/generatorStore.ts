@@ -1,9 +1,10 @@
 import { defineStore } from 'pinia';
 import { generateImage, getEndpointLabel, resolvePromptStrings } from '../utils/textToImageApi';
 import { saveToCache, loadFromCache, deleteFromCache } from '../utils/imageCache';
-import { useModelsStore } from './modelsStore';
+import { useModelsStore, isColabLocalUrl } from './modelsStore';
 import { useMossStore } from './mossStore';
 import { usePollinationsStore } from './pollinationsStore';
+import { useFreellmStore } from './freellmStore';
 import { MOSS_MODEL_ID, MOSS_MODEL_NAME } from '../utils/mossLogic';
 import type {
     GenerationSnapshot,
@@ -323,6 +324,10 @@ export const useGeneratorStore = defineStore('generator', {
                     await this.generatePollinations(frozenDraft);
                     return;
                 }
+                if (frozenDraft.provider === 'freellm') {
+                    await this.generateFreeLlm(frozenDraft);
+                    return;
+                }
 
                 const modelsStore = useModelsStore();
                 const customModel = modelsStore.getCustomModelById(frozenDraft.model);
@@ -435,7 +440,13 @@ export const useGeneratorStore = defineStore('generator', {
                 }
 
                 // Custom/local endpoints (such as single-GPU ColabImageAPI) run sequentially to avoid GPU contention.
-                if (customModel) {
+                if (customModel && isColabLocalUrl(customModel.url)) {
+                    await modelsStore.runWithColabLock(async () => {
+                        for (const runTask of tasks) {
+                            await runTask();
+                        }
+                    });
+                } else if (customModel) {
                     for (const runTask of tasks) {
                         await runTask();
                     }
@@ -447,6 +458,145 @@ export const useGeneratorStore = defineStore('generator', {
                 console.error("Generation batch failed:", error);
             } finally {
                 this.isGenerating = false;
+            }
+        },
+
+        async generateFreeLlm(frozenDraft: GeneratorConfig) {
+            const freellmStore = useFreellmStore();
+            const blockReason = freellmStore.getPreFlightBlockReason(frozenDraft.prompt);
+            if (blockReason) {
+                throw new Error(blockReason);
+            }
+
+            const modelId = freellmStore.effectiveModelId;
+            const modelName = freellmStore.effectiveModelName;
+
+            let translatedPrompt = frozenDraft.prompt;
+            let translatedNegative = frozenDraft.negative;
+            let translatedFromLanguage: string | undefined;
+
+            if (frozenDraft.language === 'vi') {
+                const { translateToEnglish } = await import('../utils/translate');
+                translatedPrompt = await translateToEnglish(frozenDraft.prompt, 'vi');
+                if (frozenDraft.negative) {
+                    translatedNegative = await translateToEnglish(frozenDraft.negative, 'vi');
+                }
+                translatedFromLanguage = 'vi';
+            }
+
+            const apiConfig: GeneratorConfig = {
+                ...frozenDraft,
+                model: modelId,
+                prompt: translatedPrompt,
+                negative: translatedNegative,
+            };
+
+            const group = this.findOrCreateGroup({
+                ...frozenDraft,
+                model: modelId,
+            });
+            this.selectedGroup = group;
+
+            let remaining = frozenDraft.count;
+            while (remaining > 0) {
+                const chunkCount = Math.min(4, remaining);
+                remaining -= chunkCount;
+                const resolved = resolvePromptStrings(apiConfig);
+                const pendingIds: string[] = [];
+
+                const baseSnapshot: GenerationSnapshot = {
+                    version: 1,
+                    provider: 'freellm',
+                    modelId,
+                    modelName,
+                    endpointLabel: freellmStore.endpointHost,
+                    requested: {
+                        prompt: frozenDraft.prompt,
+                        negative: frozenDraft.negative,
+                        artStyle: frozenDraft.artStyle,
+                        language: frozenDraft.language,
+                        guidanceScale: frozenDraft.guidanceScale,
+                        width: frozenDraft.width,
+                        height: frozenDraft.height,
+                        useSeed: frozenDraft.useSeed,
+                        requestedSeed: frozenDraft.seed,
+                        count: frozenDraft.count,
+                    },
+                    resolved: {
+                        prompt: resolved.prompt,
+                        negative: resolved.negative,
+                        translatedFromLanguage,
+                        effectiveGuidanceScale: frozenDraft.guidanceScale,
+                    },
+                    capturedAt: new Date().toISOString(),
+                };
+
+                for (let i = 0; i < chunkCount; i++) {
+                    const tempId = crypto.randomUUID();
+                    pendingIds.push(tempId);
+                    this.addImageToGroup(group.id, {
+                        id: tempId,
+                        seed: -1,
+                        seedSource: 'unknown',
+                        path: '',
+                        createdAt: new Date(),
+                        status: 'pending',
+                        likes: 0,
+                        format: 'png',
+                        snapshot: baseSnapshot,
+                    });
+                }
+
+                try {
+                    const res = await freellmStore.runGeneration({
+                        prompt: resolved.prompt,
+                        width: frozenDraft.width,
+                        height: frozenDraft.height,
+                        n: chunkCount,
+                    });
+
+                    for (let i = 0; i < pendingIds.length; i++) {
+                        const id = pendingIds[i];
+                        const item = res.images[i] || res.images[0];
+                        if (!item) {
+                            this.updateGroupImage(group.id, id, {
+                                status: 'failed',
+                                errorMessage: 'Missing image data from FreeLLMAPI response.',
+                            });
+                            continue;
+                        }
+                        const binary = atob(item.base64);
+                        const bytes = new Uint8Array(binary.length);
+                        for (let j = 0; j < binary.length; j += 1) {
+                            bytes[j] = binary.charCodeAt(j);
+                        }
+                        const mime = item.mimeType || 'image/png';
+                        const blob = new Blob([bytes], { type: mime });
+                        await saveToCache(id, blob);
+                        const objectUrl = URL.createObjectURL(blob);
+                        const format = mime.includes('png') ? 'png' : mime.includes('webp') ? 'webp' : 'jpg';
+                        this.updateGroupImage(group.id, id, {
+                            path: objectUrl,
+                            format,
+                            status: 'completed',
+                            errorMessage: undefined,
+                            snapshot: {
+                                ...baseSnapshot,
+                                modelId: res.model || modelId,
+                                modelName: res.provider ? `${res.model || modelId} (${res.provider})` : modelName,
+                                endpointLabel: res.routedVia || freellmStore.endpointHost,
+                            },
+                        });
+                    }
+                } catch (err) {
+                    const msg = err instanceof Error ? err.message : String(err);
+                    for (const id of pendingIds) {
+                        this.updateGroupImage(group.id, id, {
+                            status: 'failed',
+                            errorMessage: msg,
+                        });
+                    }
+                }
             }
         },
 
@@ -737,10 +887,24 @@ export const useGeneratorStore = defineStore('generator', {
                 prompt: record.displayPrompt,
                 negative: record.negativePrompt,
             };
-            if (record.provider === 'proxy' || record.provider === 'pollinations' || record.provider === 'moss') {
+            if (record.provider === 'proxy' || record.provider === 'pollinations' || record.provider === 'freellm' || record.provider === 'moss') {
                 updates.provider = record.provider;
             }
-            if (record.provider === 'moss') {
+            if (record.provider === 'freellm') {
+                const freellmStore = useFreellmStore();
+                if (record.modelId) {
+                    if (freellmStore.modelOptions.some((m) => m.modelId === record.modelId)) {
+                        freellmStore.selectedModelId = record.modelId;
+                        freellmStore.customModelId = '';
+                    } else {
+                        freellmStore.customModelId = record.modelId;
+                    }
+                }
+                if (record.artStyle) updates.artStyle = record.artStyle;
+                if (record.language) updates.language = record.language;
+                if (typeof record.width === 'number') updates.width = record.width;
+                if (typeof record.height === 'number') updates.height = record.height;
+            } else if (record.provider === 'moss') {
                 const mossStore = useMossStore();
                 if (record.modelId && mossStore.profiles.some((p) => p.id === record.modelId)) {
                     mossStore.selectProfile(record.modelId);

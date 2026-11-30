@@ -1,6 +1,6 @@
 import type { GeneratorConfig, GeneratedImage, PromptGroup } from '../stores/generatorStore';
 
-export type ProviderId = 'proxy' | 'pollinations' | 'moss';
+export type ProviderId = 'proxy' | 'pollinations' | 'freellm' | 'moss';
 export type MossMode = 'draft_3step' | 'fast_6step' | 'quality_cfg';
 export type SeedSource = 'client' | 'server' | 'unknown';
 
@@ -91,6 +91,9 @@ export function formatProviderLabel(provider: ProviderId | 'unknown', endpointLa
     }
     if (provider === 'pollinations') {
         return endpointLabel ? `Pollinations Direct (${endpointLabel})` : 'Pollinations Direct';
+    }
+    if (provider === 'freellm') {
+        return endpointLabel ? `FreeLLMAPI (${endpointLabel})` : 'FreeLLMAPI';
     }
     if (provider === 'proxy') {
         return endpointLabel ? `Community Proxy / Custom (${endpointLabel})` : 'Community Proxy / Custom';
@@ -210,6 +213,8 @@ export function isDraftEqualToRecord(
     }
 
     if (record.provider === 'proxy' && config.provider !== 'proxy') return false;
+    if (record.provider === 'pollinations' && config.provider !== 'pollinations') return false;
+    if (record.provider === 'freellm' && config.provider !== 'freellm') return false;
     if (record.modelId && config.model !== record.modelId) return false;
     if (record.artStyle && config.artStyle !== record.artStyle) return false;
     if (record.language && config.language !== record.language) return false;

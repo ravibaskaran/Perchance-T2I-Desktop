@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia';
 import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 import { models as builtInModelList, type ModelInfo } from '../constants/models';
 import { isTauri } from '../utils/saveImage';
 
@@ -27,6 +28,17 @@ export function getColabScriptForUrl(url?: string): string | null {
     if (url.includes(':2506')) return 'run_minimax_h3_colab_api.bat';
     return null;
 }
+
+export function getColabPortForUrl(url?: string): number | null {
+    if (!url) return null;
+    if (url.includes(':2504')) return 2504;
+    if (url.includes(':2505')) return 2505;
+    if (url.includes(':2506')) return 2506;
+    return null;
+}
+
+let colabListenersInitialized = false;
+let colabExecutionQueue: Promise<void> = Promise.resolve();
 
 export interface CustomModel {
     id: string;
@@ -260,9 +272,12 @@ interface ModelsState {
     builtInEnabled: Record<string, boolean>;
     customModels: CustomModel[];
     colabRepoPath: string;
+    colabSharedSession: boolean;
     // Transient runtime status for local Colab servers
     colabHealth: Record<string, ColabHealthStatus>;
     colabStatusDetail: string;
+    colabLogs: Record<number, string>;
+    colabManagedPorts: number[];
 }
 
 export const useModelsStore = defineStore('models', {
@@ -270,8 +285,11 @@ export const useModelsStore = defineStore('models', {
         builtInEnabled: Object.fromEntries(builtInModelList.map(m => [m.id, true])),
         customModels: createDefaultColabModels(),
         colabRepoPath: '',
+        colabSharedSession: true,
         colabHealth: {},
         colabStatusDetail: '',
+        colabLogs: {},
+        colabManagedPorts: [],
     }),
 
     getters: {
@@ -453,19 +471,100 @@ export const useModelsStore = defineStore('models', {
             await Promise.all(targets.map((url) => this.checkColabHealth(url)));
         },
 
+        async initColabListeners(): Promise<void> {
+            if (!isTauri() || colabListenersInitialized) return;
+            colabListenersInitialized = true;
+            try {
+                await listen<{ port: number; line: string; ready: boolean }>('colab-log', (ev) => {
+                    const { port, line, ready } = ev.payload;
+                    if (ready) {
+                        const nextLogs = { ...this.colabLogs };
+                        delete nextLogs[port];
+                        this.colabLogs = nextLogs;
+                    } else {
+                        this.colabLogs = { ...this.colabLogs, [port]: line };
+                    }
+                });
+                await listen<{ port: number; status: ColabHealthStatus; detail: string }>('colab-status', (ev) => {
+                    const { port, status, detail } = ev.payload;
+                    const origin = `http://127.0.0.1:${port}`;
+                    this.colabHealth = { ...this.colabHealth, [origin]: status };
+                    this.colabStatusDetail = detail;
+                    const nextLogs = { ...this.colabLogs };
+                    delete nextLogs[port];
+                    this.colabLogs = nextLogs;
+                    void this.refreshManagedColabPorts();
+                });
+                await this.refreshManagedColabPorts();
+            } catch {
+                colabListenersInitialized = false;
+            }
+        },
+
+        async refreshManagedColabPorts(): Promise<number[]> {
+            if (!isTauri()) return [];
+            try {
+                const ports = await invoke<number[]>('colab_running_ports');
+                this.colabManagedPorts = ports;
+                return ports;
+            } catch {
+                return this.colabManagedPorts;
+            }
+        },
+
         async launchColabScript(scriptName: string): Promise<string> {
             if (!isTauri()) {
                 throw new Error('Launching local Colab scripts requires the desktop app.');
             }
             if (!this.colabRepoPath.trim()) {
-                throw new Error('Set your ColabImageAPI folder path first in Manage Models -> Custom Models.');
+                throw new Error('Set your ColabImageAPI folder path first in Manage Providers -> Local Colab.');
             }
-            const msg = await invoke<string>('launch_colab_server', {
-                repoPath: this.colabRepoPath.trim(),
-                scriptName,
-            });
+            await this.initColabListeners();
+            const res = await invoke<{ port: number; pid: number | null; sharedSession: boolean; message: string }>(
+                'colab_start_server',
+                {
+                    repoPath: this.colabRepoPath.trim(),
+                    scriptName,
+                    sharedSession: this.colabSharedSession,
+                }
+            );
+            this.colabHealth = { ...this.colabHealth, [`http://127.0.0.1:${res.port}`]: 'checking' };
+            this.colabStatusDetail = res.message;
+            await this.refreshManagedColabPorts();
+            return res.message;
+        },
+
+        async stopColabPort(port: number): Promise<string> {
+            if (!isTauri()) return '';
+            const msg = await invoke<string>('colab_stop_server', { port });
+            this.colabHealth = { ...this.colabHealth, [`http://127.0.0.1:${port}`]: 'offline' };
+            const nextLogs = { ...this.colabLogs };
+            delete nextLogs[port];
+            this.colabLogs = nextLogs;
             this.colabStatusDetail = msg;
+            await this.refreshManagedColabPorts();
             return msg;
+        },
+
+        async stopAllColab(): Promise<void> {
+            if (!isTauri()) return;
+            await invoke('colab_stop_all');
+            this.colabLogs = {};
+            for (const p of [2504, 2505, 2506]) {
+                this.colabHealth = { ...this.colabHealth, [`http://127.0.0.1:${p}`]: 'offline' };
+            }
+            this.colabStatusDetail = 'Stopped all managed background Colab servers.';
+            await this.refreshManagedColabPorts();
+        },
+
+        runWithColabLock<T>(task: () => Promise<T>): Promise<T> {
+            // Serialize requests across all Colab ports so one shared T4 GPU never runs 2 sd-cli jobs at once.
+            const next = colabExecutionQueue.then(task, task);
+            colabExecutionQueue = next.then(
+                () => undefined,
+                () => undefined
+            );
+            return next;
         },
     },
 });
