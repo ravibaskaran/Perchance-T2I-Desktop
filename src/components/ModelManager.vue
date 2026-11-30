@@ -662,7 +662,7 @@ const restoreColabModels = () => {
             <!-- Tab 2: Built-in Models -->
             <TabPanel value="builtin" header="Built-in Models">
                 <p class="builtin-intro">
-                    Enable or disable the 3 Community Proxy built-in models. Deprecated or SFW-filtered models are marked below.
+                    Enable or disable the 2 Community Proxy built-in models. Models with provider restrictions are marked below.
                 </p>
 
                 <DataTable :value="builtInModels" size="small">

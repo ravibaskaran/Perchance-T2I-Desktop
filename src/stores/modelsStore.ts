@@ -316,6 +316,7 @@ export const useModelsStore = defineStore('models', {
             if (builtIn) return builtIn.name;
             const custom = state.customModels.find(m => m.id === id);
             if (custom) return custom.name;
+            if (id === 'turbo') return 'SDXL Turbo (Deprecated)';
             return id;
         },
     },

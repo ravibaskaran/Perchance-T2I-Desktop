@@ -270,6 +270,9 @@ export const useGeneratorStore = defineStore('generator', {
             if (!this.config.provider) {
                 this.config.provider = 'proxy';
             }
+            if (this.config.model === 'turbo') {
+                this.config.model = 'zimage';
+            }
             this.promptGroups.forEach(g => {
                 if (!g.config.provider) {
                     g.config.provider = 'proxy';

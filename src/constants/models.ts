@@ -22,13 +22,6 @@ export const models: ModelInfo[] = [
         pollenPerImage: 0.0002,
         note: 'Pollinations via manh9011 worker',
     },
-    {
-        id: 'turbo',
-        name: 'SDXL Turbo',
-        pollenPerImage: 0.0003,
-        deprecated: true,
-        note: 'Deprecated by Cloudflare on 2026-11-20 (HTTP 410)',
-    },
 ];
 
 export const defaultModel = 'zimage';

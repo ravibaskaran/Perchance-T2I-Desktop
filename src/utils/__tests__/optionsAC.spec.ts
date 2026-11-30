@@ -40,13 +40,12 @@ describe('Options A, B, C & built-in/custom error diagnostics', () => {
         (window as any).__TAURI_INTERNALS__ = {};
     });
 
-    it('marks turbo as deprecated and flux as SFW-only in built-in models', () => {
+    it('excludes retired turbo and marks flux as SFW-only in built-in models', () => {
         const turbo = builtInModels.find((m) => m.id === 'turbo');
         const flux = builtInModels.find((m) => m.id === 'flux');
         const zimage = builtInModels.find((m) => m.id === 'zimage');
 
-        expect(turbo?.deprecated).toBe(true);
-        expect(turbo?.note).toContain('2026-11-20');
+        expect(turbo).toBeUndefined();
         expect(flux?.sfwOnly).toBe(true);
         expect(zimage?.deprecated).toBeFalsy();
         expect(zimage?.sfwOnly).toBeFalsy();
