@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed } from 'vue';
+import { ref, computed, watch } from 'vue';
 import {
     useModelsStore,
     MODEL_PRESETS,
@@ -7,6 +7,8 @@ import {
     type ModelPreset,
     type ResponseOutputType,
 } from '../stores/modelsStore';
+import { useMossStore } from '../stores/mossStore';
+import { MOSS_DEFAULT_BASE_URL } from '../utils/mossLogic';
 import Dialog from 'primevue/dialog';
 import Button from 'primevue/button';
 import InputText from 'primevue/inputtext';
@@ -25,6 +27,7 @@ import { useToast } from 'primevue/usetoast';
 
 const props = defineProps<{
     visible: boolean;
+    initialTab?: 'custom' | 'builtin' | 'moss';
 }>();
 
 const emit = defineEmits<{
@@ -32,8 +35,112 @@ const emit = defineEmits<{
 }>();
 
 const modelsStore = useModelsStore();
+const mossStore = useMossStore();
 const confirm = useConfirm();
 const toast = useToast();
+
+const activeTabIndex = ref(0);
+const tokenInput = ref('');
+const spaceUrlDraft = ref(mossStore.spaceBaseUrl);
+
+const syncInitialTab = () => {
+    if (props.initialTab === 'moss') {
+        activeTabIndex.value = 2;
+    } else if (props.initialTab === 'builtin') {
+        activeTabIndex.value = 1;
+    } else {
+        activeTabIndex.value = 0;
+    }
+};
+
+watch(
+    () => props.visible,
+    (isOpen) => {
+        if (isOpen) {
+            syncInitialTab();
+            spaceUrlDraft.value = mossStore.spaceBaseUrl;
+            void mossStore.refreshTokenStatus();
+        } else {
+            tokenInput.value = '';
+        }
+    }
+);
+
+const tokenSourceLabel = computed(() => {
+    switch (mossStore.tokenStatus.source) {
+        case 'credential_manager':
+            return 'Windows Credential Manager';
+        case 'config_file':
+            return 'Local fallback config file';
+        case 'env_hf_token':
+            return 'Env: HF_TOKEN';
+        case 'env_moss_hf_token':
+            return 'Env: MOSS_HF_TOKEN';
+        default:
+            return 'Not configured';
+    }
+});
+
+const handleSaveMossUrl = () => {
+    mossStore.setSpaceBaseUrl(spaceUrlDraft.value);
+    spaceUrlDraft.value = mossStore.spaceBaseUrl;
+    toast.add({ severity: 'success', summary: 'Saved', detail: 'HF MOSS Space URL updated.', life: 2000 });
+};
+
+const handleResetMossUrl = () => {
+    spaceUrlDraft.value = MOSS_DEFAULT_BASE_URL;
+    mossStore.setSpaceBaseUrl(MOSS_DEFAULT_BASE_URL);
+};
+
+const handleSaveMossToken = async () => {
+    const trimmed = tokenInput.value.trim();
+    if (!trimmed) {
+        toast.add({ severity: 'error', summary: 'Error', detail: 'Enter a Hugging Face token first.', life: 2500 });
+        return;
+    }
+    try {
+        const status = await mossStore.saveToken(trimmed);
+        tokenInput.value = '';
+        toast.add({
+            severity: 'success',
+            summary: 'Token Saved',
+            detail:
+                status.source === 'credential_manager'
+                    ? 'Stored securely in Windows Credential Manager.'
+                    : 'Stored in local fallback credential file.',
+            life: 2500,
+        });
+    } catch (e) {
+        toast.add({
+            severity: 'error',
+            summary: 'Save Failed',
+            detail: e instanceof Error ? e.message : String(e),
+            life: 3000,
+        });
+    }
+};
+
+const handleClearMossToken = async () => {
+    await mossStore.clearToken();
+    tokenInput.value = '';
+    toast.add({ severity: 'info', summary: 'Cleared', detail: 'Saved Hugging Face token removed.', life: 2000 });
+};
+
+const handlePingMoss = async () => {
+    mossStore.setSpaceBaseUrl(spaceUrlDraft.value);
+    const res = await mossStore.pingSpace();
+    toast.add({
+        severity: res.ok ? 'success' : 'error',
+        summary: res.ok ? 'Space Reachable' : 'Ping Failed',
+        detail: res.detail,
+        life: 3000,
+    });
+};
+
+const handleResetLedger = () => {
+    mossStore.resetLedger();
+    toast.add({ severity: 'info', summary: 'Reset', detail: 'Client quota estimate reset to 0s.', life: 2000 });
+};
 
 const createEmptyEditingModel = (): Partial<CustomModel> => ({
     name: '',
@@ -278,7 +385,7 @@ const restoreColabModels = () => {
 <template>
     <Dialog :visible="props.visible" @update:visible="emit('update:visible', $event)" header="Manage Models" modal
         maximizable :style="{ width: '880px', maxWidth: '100vw' }">
-        <TabView>
+        <TabView v-model:activeIndex="activeTabIndex">
             <!-- Tab 1: Custom Models -->
             <TabPanel value="custom" header="Custom Models">
                 <div class="toolbar mb-3">
@@ -367,6 +474,71 @@ const restoreColabModels = () => {
                         </template>
                     </Column>
                 </DataTable>
+            </TabPanel>
+
+            <!-- Tab 3: HF MOSS Space -->
+            <TabPanel value="moss" header="HF MOSS Space">
+                <div class="moss-settings">
+                    <p class="builtin-intro">
+                        Connects directly to your private Hugging Face Gradio Space
+                        (<code>OpenMOSS-Team/MOSS-Image-SFT</code>). Tokens are stored in Windows Credential Manager
+                        (or local fallback credential file if unavailable) and are never written to
+                        <code>localStorage</code>, logs, exported images, or other providers.
+                    </p>
+
+                    <div class="form-field">
+                        <label>Space Base URL</label>
+                        <div class="moss-inline-row">
+                            <InputText v-model="spaceUrlDraft" class="flex-1 mono-input"
+                                placeholder="https://zephyr0-moss-image-heretic-zerogpu.hf.space" />
+                            <Button label="Save URL" size="small" severity="secondary" @click="handleSaveMossUrl" />
+                            <Button label="Default" size="small" severity="secondary" text
+                                @click="handleResetMossUrl" />
+                        </div>
+                    </div>
+
+                    <div class="form-field">
+                        <div class="label-with-tools">
+                            <label>Hugging Face Token</label>
+                            <Tag :value="tokenSourceLabel"
+                                :severity="mossStore.tokenStatus.configured ? 'success' : 'warn'" />
+                        </div>
+                        <div class="moss-inline-row">
+                            <InputText v-model="tokenInput" type="password" autocomplete="off" class="flex-1 mono-input"
+                                placeholder="hf_... (leave blank to keep existing)" />
+                            <Button label="Save Token" icon="pi pi-key" size="small" @click="handleSaveMossToken" />
+                            <Button label="Clear" icon="pi pi-trash" size="small" severity="danger" outlined
+                                :disabled="!mossStore.tokenStatus.configured" @click="handleClearMossToken" />
+                        </div>
+                        <small class="hint">
+                            Env variables <code>HF_TOKEN</code> or <code>MOSS_HF_TOKEN</code> are also read in Rust when
+                            no stored credential is present.
+                        </small>
+                    </div>
+
+                    <div class="form-grid-2">
+                        <div class="form-field">
+                            <label>Cold-Start Timeout (seconds)</label>
+                            <InputNumber v-model="mossStore.coldStartTimeoutSeconds" :min="30" :max="600"
+                                :useGrouping="false" fluid />
+                            <small class="hint">30 to 600s (default 180s for ZeroGPU wake-up).</small>
+                        </div>
+                        <div class="form-field">
+                            <label>Client Quota Budget (seconds / 24h)</label>
+                            <InputNumber v-model="mossStore.quotaBudgetSeconds" :min="60" :max="3600"
+                                :useGrouping="false" fluid />
+                            <small class="hint">Local client estimate only; does not query Hugging Face.</small>
+                        </div>
+                    </div>
+
+                    <div class="moss-footer-actions">
+                        <Button label="Ping Space" icon="pi pi-wifi" size="small" severity="secondary"
+                            :loading="mossStore.isPinging" @click="handlePingMoss" />
+                        <Button label="Reset Quota Estimate" icon="pi pi-refresh" size="small" severity="secondary"
+                            text @click="handleResetLedger" />
+                        <span class="hint" v-if="mossStore.statusDetail">{{ mossStore.statusDetail }}</span>
+                    </div>
+                </div>
             </TabPanel>
         </TabView>
     </Dialog>
@@ -634,5 +806,24 @@ const restoreColabModels = () => {
 
 .token-chip:hover {
     background: var(--p-surface-600);
+}
+
+.moss-settings {
+    display: flex;
+    flex-direction: column;
+    gap: 1rem;
+}
+
+.moss-inline-row {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+}
+
+.moss-footer-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    flex-wrap: wrap;
 }
 </style>

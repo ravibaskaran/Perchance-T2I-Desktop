@@ -10,6 +10,9 @@ import { saveImageWithDialog } from '../utils/saveImage';
 const props = defineProps<{
     visible: boolean;
     imageSrc: string | null;
+    metadataEntries?: [string, string][];
+    stripMetadata?: boolean;
+    seed?: number;
 }>();
 
 const emit = defineEmits(['update:visible']);
@@ -350,9 +353,12 @@ async function upscalePreview2x(opts: {
 async function downloadImage() {
     if (!upscaledImageUrl.value) return;
     try {
+        const seedPart = typeof props.seed === 'number' && props.seed >= 0 ? `-seed${props.seed}` : '';
         await saveImageWithDialog({
             dataUrl: upscaledImageUrl.value,
-            defaultFileName: `upscaled-${upscaleFactor.value}x-${Date.now()}.png`
+            defaultFileName: `upscaled-${upscaleFactor.value}x${seedPart}-${Date.now()}.png`,
+            metadataEntries: props.metadataEntries,
+            stripMetadata: props.stripMetadata,
         });
     } catch (error) {
         console.error('Failed to save upscaled image', error);

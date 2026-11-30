@@ -7,8 +7,8 @@ import { PiniaPluginContext } from 'pinia';
 export function localStoragePlugin(context: PiniaPluginContext) {
     const { store } = context;
 
-    // List of store IDs that should be persisted
-    const persistedStores = ['styles', 'generator', 'models'];
+    // List of store IDs that should be persisted (tokens are NEVER stored here)
+    const persistedStores = ['styles', 'generator', 'models', 'moss'];
 
     if (!persistedStores.includes(store.$id)) {
         return;

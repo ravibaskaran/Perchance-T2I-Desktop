@@ -54,10 +54,12 @@ const getThumbnailPrompt = (styleName: string) => {
 const generateAndCacheThumbnail = async (styleName: string) => {
     const id = generateThumbnailId(styleName);
     try {
-        const thumbnailModel = modelsStore.getCustomModelById(generatorStore.config.model)
-            ? 'zimage'
-            : generatorStore.config.model;
+        const thumbnailModel =
+            generatorStore.config.provider === 'moss' || modelsStore.getCustomModelById(generatorStore.config.model)
+                ? 'zimage'
+                : generatorStore.config.model;
         const blob = await generateImage({
+            provider: 'proxy',
             prompt: getThumbnailPrompt(styleName),
             negative: "camera, lens, holding camera, photographer, (worst quality, low quality, normal quality, lowres, low details, oversaturated, undersaturated, overexposed, underexposed, grayscale, bw, bad photo, bad photography, bad art:1.4), (watermark, signature, text font, username, error, logo, words, letters, digits, autograph, trademark, name:1.2), (blur, blurry, grainy), morbid, ugly, asymmetrical, mutated malformed, mutilated, poorly lit, bad shadow, draft, cropped, out of frame, cut off, censored, jpeg artifacts, out of focus, glitch, duplicate, (airbrushed, cartoon, anime, semi-realistic, cgi, render, blender, digital art, manga, sketch, 3d, dual exposure, bad transition, watermark, face, distortion:0.5)",
             artStyle: styleName,

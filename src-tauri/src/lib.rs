@@ -9,6 +9,13 @@ use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager};
 
+mod moss;
+mod png_meta;
+
+fn default_preserve_metadata() -> bool {
+    true
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct UpscaleRequest {
@@ -20,6 +27,8 @@ struct UpscaleRequest {
     gpu_id: Option<String>,
     threads: Option<String>,
     tta: bool,
+    #[serde(default = "default_preserve_metadata")]
+    preserve_metadata: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -123,6 +132,11 @@ async fn run_realesrgan(
         let input_bytes = base64::engine::general_purpose::STANDARD
             .decode(request.input_base64.as_bytes())
             .map_err(|e| format!("Failed to decode base64 input: {e}"))?;
+        let preserved_chunks = if request.preserve_metadata {
+            png_meta::read_png_text_chunks(&input_bytes).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         fs::write(&input_path, input_bytes)
             .map_err(|e| format!("Failed to write temp input file: {e}"))?;
 
@@ -232,10 +246,16 @@ async fn run_realesrgan(
             return Err(format!("RealESRGAN exited with status: {status}"));
         }
 
-        let output_bytes =
+        let mut output_bytes =
             fs::read(&output_path).map_err(|e| format!("Failed to read output file: {e}"))?;
         cleanup_temp_file(&input_path);
         cleanup_temp_file(&output_path);
+
+        if !preserved_chunks.is_empty() {
+            if let Ok(with_meta) = png_meta::insert_png_text_chunks(&output_bytes, &preserved_chunks) {
+                output_bytes = with_meta;
+            }
+        }
 
         let output_base64 = base64::engine::general_purpose::STANDARD.encode(output_bytes);
         Ok(UpscaleResponse { output_base64 })
@@ -429,6 +449,7 @@ async fn read_local_file_base64(path: String) -> Result<String, String> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .manage(moss::MossRuntimeState::default())
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_http::init())
@@ -437,7 +458,16 @@ pub fn run() {
             run_realesrgan,
             get_realesrgan_gpus,
             custom_http_request,
-            read_local_file_base64
+            read_local_file_base64,
+            moss::moss_token_status,
+            moss::moss_set_token,
+            moss::moss_clear_token,
+            moss::moss_cancel,
+            moss::moss_ping,
+            moss::moss_generate,
+            png_meta::embed_png_metadata,
+            png_meta::read_png_metadata_base64,
+            png_meta::read_image_metadata_file
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

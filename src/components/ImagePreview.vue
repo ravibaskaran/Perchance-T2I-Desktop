@@ -6,6 +6,7 @@ import Button from 'primevue/button';
 import UpscaleDialog from './UpscaleDialog.vue';
 import UpscaleDialogV2 from './UpscaleDialogV2.vue';
 import { saveImageWithDialog, isTauri } from '../utils/saveImage';
+import { buildMetadataEntriesFromSnapshot } from '../utils/pngMetadata';
 
 const store = useGeneratorStore();
 
@@ -98,12 +99,18 @@ const dimensions = computed(() => {
     return '';
 });
 
+const currentMetadataEntries = computed(() =>
+    buildMetadataEntriesFromSnapshot(store.selectedImage?.snapshot, store.selectedImage)
+);
+
 const handleDownload = async () => {
     if (!store.selectedImage) return;
     try {
         await saveImageWithDialog({
             sourceUrl: store.selectedImage.path,
-            defaultFileName: `perchance-${store.selectedImage.seed}.png`
+            defaultFileName: `perchance-${store.selectedImage.seed}.png`,
+            metadataEntries: currentMetadataEntries.value,
+            stripMetadata: store.stripMetadataOnExport,
         });
     } catch (error) {
         console.error('Failed to save image', error);
@@ -167,8 +174,12 @@ const handleDownload = async () => {
             <p style="font-size: 1.25rem; color: var(--p-surface-400);">Ready to generate</p>
         </div>
 
-        <UpscaleDialog v-model:visible="showUpscaleDialog" :imageSrc="store.selectedImage?.path || null" />
-        <UpscaleDialogV2 v-model:visible="showUpscaleDialogV2" :imageSrc="store.selectedImage?.path || null" />
+        <UpscaleDialog v-model:visible="showUpscaleDialog" :imageSrc="store.selectedImage?.path || null"
+            :metadataEntries="currentMetadataEntries" :stripMetadata="store.stripMetadataOnExport"
+            :seed="store.selectedImage?.seed" />
+        <UpscaleDialogV2 v-model:visible="showUpscaleDialogV2" :imageSrc="store.selectedImage?.path || null"
+            :metadataEntries="currentMetadataEntries" :stripMetadata="store.stripMetadataOnExport"
+            :seed="store.selectedImage?.seed" />
     </div>
 </template>
 

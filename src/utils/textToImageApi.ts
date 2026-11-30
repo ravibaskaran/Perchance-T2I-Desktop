@@ -1,14 +1,39 @@
 import { invoke } from '@tauri-apps/api/core';
 import type { GeneratorConfig } from '../stores/generatorStore';
 import { useModelsStore, type CustomModel } from '../stores/modelsStore';
-import { useStylesStore } from '../stores/stylesStore';
-import { artStyles, customStyleToArtStyle } from '../constants/artStyles';
+import { resolveStyle } from './styleResolver';
 import { isTauri } from './saveImage';
 
 const PROXY_URL = 'https://t2i.manh9011.workers.dev/';
 
 export interface GenerateImageOptions {
     throwOnError?: boolean;
+    preResolved?: {
+        prompt: string;
+        negative: string;
+    };
+}
+
+export function resolvePromptStrings(config: GeneratorConfig): { prompt: string; negative: string } {
+    const style = resolveStyle(config.artStyle);
+    return {
+        prompt: style.prompt(config),
+        negative: style.negative(config),
+    };
+}
+
+export function getEndpointLabel(modelId: string): string {
+    const modelsStore = useModelsStore();
+    const customModel = modelsStore.getCustomModelById(modelId);
+    if (!customModel) {
+        return 'manh9011.workers.dev';
+    }
+    try {
+        const u = new URL(customModel.url);
+        return u.host || 'Custom HTTP';
+    } catch {
+        return 'Custom HTTP';
+    }
 }
 
 interface NativeHttpResponse {
@@ -27,18 +52,6 @@ interface HttpResult {
     contentType: string;
     bodyBase64: string;
     bodyText: string | null;
-}
-
-function resolveStyle(artStyleName: string) {
-    if (artStyles[artStyleName]) {
-        return artStyles[artStyleName];
-    }
-    const stylesStore = useStylesStore();
-    const custom = stylesStore.getStyleByName(artStyleName);
-    if (custom) {
-        return customStyleToArtStyle(custom);
-    }
-    return artStyles['No Style'];
 }
 
 function computeAspectRatio(width: number, height: number): '1:1' | '16:9' | '9:16' {
@@ -723,9 +736,9 @@ export const generateImage = async (
     config: GeneratorConfig,
     options?: GenerateImageOptions
 ): Promise<Blob> => {
-    const style = resolveStyle(config.artStyle);
-    const prompt = style.prompt(config);
-    const negative = style.negative(config);
+    const resolved = options?.preResolved ?? resolvePromptStrings(config);
+    const prompt = resolved.prompt;
+    const negative = resolved.negative;
 
     const modelsStore = useModelsStore();
     const customModel = modelsStore.getCustomModelById(config.model);

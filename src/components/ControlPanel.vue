@@ -1,17 +1,27 @@
 <script setup lang="ts">
-import { ref, computed, watch } from 'vue';
+import { ref, computed, watch, onMounted } from 'vue';
 import { useGeneratorStore } from '../stores/generatorStore';
 import { useModelsStore } from '../stores/modelsStore';
-import { artStyles } from '../constants/artStyles';
+import { useMossStore } from '../stores/mossStore';
+import { resolveStyle } from '../utils/styleResolver';
 import * as components from '../constants/promptComponents';
+import {
+    MOSS_DIMENSION_PRESETS,
+    MOSS_SEED_MAX,
+    getStepsRange,
+    isGuidanceLocked,
+} from '../utils/mossLogic';
+import type { MossMode, ProviderId } from '../utils/generationSnapshot';
 import Textarea from 'primevue/textarea';
 import Select from 'primevue/select';
+import SelectButton from 'primevue/selectbutton';
 import Slider from 'primevue/slider';
 import InputNumber from 'primevue/inputnumber';
 import Button from 'primevue/button';
 import Tag from 'primevue/tag';
 import Checkbox from 'primevue/checkbox';
 import Dialog from 'primevue/dialog';
+import { useToast } from 'primevue/usetoast';
 import StyleManager from './StyleManager.vue';
 import ModelManager from './ModelManager.vue';
 import StylePicker from './StylePicker.vue';
@@ -48,10 +58,81 @@ const onDialogStyleSelect = () => {
 
 const store = useGeneratorStore();
 const modelsStore = useModelsStore();
+const mossStore = useMossStore();
+const toast = useToast();
 const styleManagerVisible = ref(false);
 const modelManagerVisible = ref(false);
+const modelManagerTab = ref<'custom' | 'builtin' | 'moss'>('custom');
 const promptDialogVisible = ref(false);
 const isRandomizing = ref(false);
+
+onMounted(() => {
+    mossStore.initRuntimeState();
+});
+
+const providerOptions: { label: string; value: ProviderId }[] = [
+    { label: 'Community Proxy', value: 'proxy' },
+    { label: 'HF MOSS Space', value: 'moss' },
+];
+
+const isMossProvider = computed(() => store.config.provider === 'moss');
+
+const mossModeOptions: { label: string; value: MossMode }[] = [
+    { label: 'Draft 3s', value: 'draft_3step' },
+    { label: 'Fast 6s', value: 'fast_6step' },
+    { label: 'Quality', value: 'quality_cfg' },
+];
+
+const mossStepsRange = computed(() => getStepsRange(mossStore.mode));
+const mossCfgLocked = computed(() => isGuidanceLocked(mossStore.mode));
+const mossBlockReason = computed(() =>
+    isMossProvider.value ? mossStore.getPreFlightBlockReason(store.config.prompt) : null
+);
+
+const mossStatusSeverity = computed(() => {
+    switch (mossStore.spaceStatus) {
+        case 'ready':
+            return 'success';
+        case 'waking':
+        case 'busy':
+            return 'warn';
+        case 'offline':
+            return 'danger';
+        default:
+            return 'secondary';
+    }
+});
+
+const openModelManager = (tab: 'custom' | 'builtin' | 'moss') => {
+    modelManagerTab.value = tab;
+    modelManagerVisible.value = true;
+};
+
+const mossUseSeed = computed({
+    get: () => mossStore.seed >= 0,
+    set: (val: boolean) => {
+        mossStore.setSeed(val ? 0 : -1);
+    },
+});
+
+const mossSeedValue = computed({
+    get: () => (mossStore.seed >= 0 ? mossStore.seed : 0),
+    set: (val: number | null) => {
+        mossStore.setSeed(val ?? -1);
+    },
+});
+
+const proxyEndpointHint = computed(() => {
+    const custom = modelsStore.getCustomModelById(store.config.model);
+    if (custom) {
+        try {
+            return `Custom HTTP endpoint (${new URL(custom.url).host})`;
+        } catch {
+            return 'Custom HTTP endpoint';
+        }
+    }
+    return 'Community Proxy (t2i.manh9011.workers.dev · Pollinations/CF AI, not perchance.org)';
+});
 
 const modelOptions = computed(() => modelsStore.availableModels.map(m => ({
     label: m.name,
@@ -90,7 +171,20 @@ const currentLanguage = computed(() => {
 });
 
 const generate = async () => {
-    await store.generate();
+    try {
+        await store.generate();
+    } catch (e) {
+        toast.add({
+            severity: 'error',
+            summary: 'Generation Failed',
+            detail: e instanceof Error ? e.message : String(e),
+            life: 4000,
+        });
+    }
+};
+
+const cancelGeneration = async () => {
+    await store.cancelActiveGeneration();
 };
 
 const generateRandomPrompt = async () => {
@@ -166,13 +260,12 @@ const onDialogShow = () => {
 };
 
 const previewPrompt = computed(() => {
-    const style = artStyles[store.config.artStyle] || artStyles["No Style"];
-    // Simulate config
+    const style = resolveStyle(store.config.artStyle);
     return style.prompt(store.config);
 });
 
 const previewNegative = computed(() => {
-    const style = artStyles[store.config.artStyle] || artStyles["No Style"];
+    const style = resolveStyle(store.config.artStyle);
     return style.negative(store.config);
 });
 
@@ -212,8 +305,22 @@ const formattedPreviewNegative = computed(() => {
 
 <template>
     <div class="control-panel-content">
-        <!-- Model + Language -->
-        <div class="row">
+        <!-- Provider Switcher -->
+        <div class="provider-block">
+            <SelectButton v-model="store.config.provider" :options="providerOptions" optionLabel="label"
+                optionValue="value" :allowEmpty="false" size="small" fluid data-testid="provider-switcher" />
+            <div class="provider-subtitle" data-testid="provider-subtitle">
+                <template v-if="isMossProvider">
+                    Private HF Gradio Space ({{ mossStore.endpointHost }})
+                </template>
+                <template v-else>
+                    {{ proxyEndpointHint }}
+                </template>
+            </div>
+        </div>
+
+        <!-- Model + Language (Community Proxy / Custom) -->
+        <div class="row" v-if="!isMossProvider">
             <Select v-model="store.config.model" :options="modelOptions" optionLabel="label" optionValue="value"
                 placeholder="Model" class="flex-1">
                 <template #option="slotProps">
@@ -228,7 +335,7 @@ const formattedPreviewNegative = computed(() => {
                 </template>
             </Select>
             <Button icon="pi pi-cog" v-tooltip.top="'Manage Models'" severity="secondary" size="small"
-                @click="modelManagerVisible = true" />
+                @click="openModelManager('custom')" />
             <Button @click="toggleLanguagePopover" severity="secondary" text class="language-trigger-btn"
                 v-tooltip.top="'Prompt language'">
                 <img :src="`https://flagcdn.com/w40/${currentLanguage.flag}.png`" :alt="currentLanguage.label"
@@ -246,10 +353,23 @@ const formattedPreviewNegative = computed(() => {
             </Popover>
         </div>
 
+        <!-- HF MOSS Status & Settings Bar -->
+        <div class="row moss-status-row" v-else data-testid="moss-status-bar">
+            <Tag :value="mossStore.spaceStatus.toUpperCase()" :severity="mossStatusSeverity" class="new-tag" />
+            <Tag :value="mossStore.tokenStatus.configured ? 'Token OK' : 'No Token'"
+                :severity="mossStore.tokenStatus.configured ? 'success' : 'warn'" class="new-tag" />
+            <div class="flex-1"></div>
+            <Button icon="pi pi-wifi" size="small" severity="secondary" text :loading="mossStore.isPinging"
+                v-tooltip.top="'Ping HF MOSS Space'" @click="mossStore.pingSpace()" />
+            <Button icon="pi pi-cog" size="small" severity="secondary" v-tooltip.top="'HF MOSS Settings & Token'"
+                @click="openModelManager('moss')" data-testid="open-moss-settings" />
+        </div>
+
         <!-- Prompts -->
         <div class="prompt-row">
             <Textarea v-model="store.config.prompt" rows="3" fluid class="prompt-input"
-                :placeholder="store.config.language !== 'en' ? `Prompt (auto translate ${currentLanguage.label} to EN)` : 'Prompt'" />
+                :maxlength="isMossProvider ? 2000 : undefined"
+                :placeholder="!isMossProvider && store.config.language !== 'en' ? `Prompt (auto translate ${currentLanguage.label} to EN)` : 'Prompt'" />
             <div class="side-actions">
                 <Button icon="pi pi-expand" severity="secondary" size="small" v-tooltip.top="'Expand'"
                     @click="openPromptDialog('prompt')" class="action-btn" />
@@ -259,8 +379,10 @@ const formattedPreviewNegative = computed(() => {
         </div>
 
         <!-- Negative -->
-        <div class="prompt-row">
-            <Textarea v-model="store.config.negative" rows="3" autoResize fluid placeholder="Negative"
+        <div class="prompt-row" :class="{ 'dimmed-field': isMossProvider && mossCfgLocked }">
+            <Textarea v-model="store.config.negative" rows="2" autoResize fluid
+                :maxlength="isMossProvider ? 2000 : undefined"
+                :placeholder="isMossProvider && mossCfgLocked ? 'Negative (ignored in Draft/Fast mode)' : 'Negative'"
                 class="prompt-input" />
             <div class="side-actions">
                 <Button icon="pi pi-expand" severity="secondary" size="small" v-tooltip.top="'Expand'"
@@ -270,67 +392,148 @@ const formattedPreviewNegative = computed(() => {
             </div>
         </div>
 
-        <!-- Style -->
-        <div class="row">
-            <Button :label="store.config.artStyle" icon="pi pi-palette" severity="secondary"
-                class="flex-1 style-trigger-btn" @click="toggleStylePicker" />
-            <Popover ref="stylePickerPopover">
-                <div class="style-picker-container">
-                    <StylePicker v-model="store.config.artStyle" @select="onStyleSelect" />
-                </div>
-            </Popover>
-            <Button icon="pi pi-cog" v-tooltip.top="'Manage Styles'" severity="secondary" size="small"
-                @click="styleManagerVisible = true" />
-        </div>
-
-        <!-- CFG -->
-        <div class="row">
-            <span class="hint">CFG {{ store.config.guidanceScale }}</span>
-            <Slider v-model="store.config.guidanceScale" :min="1" :max="20" :step="0.5" class="flex-1" />
-        </div>
-
-        <!-- Count -->
-        <div class="row">
-            <label for="count" class="hint" style="cursor: pointer; min-width: 3rem;">Count {{ store.config.count
-                }}</label>
-            <Slider v-model="store.config.count" :min="1" :max="30" :step="1" class="flex-1" />
-        </div>
-
-
-        <!-- Seed -->
-        <div class="row">
-            <Checkbox v-model="store.config.useSeed" :binary="true" inputId="useSeed" />
-            <label for="useSeed" class="hint" style="cursor: pointer; min-width: 2rem;">Seed</label>
-            <InputNumber v-model="store.config.seed" :disabled="!store.config.useSeed" :useGrouping="false"
-                :placeholder="store.config.useSeed ? '' : 'Random'" class="flex-1" />
-        </div>
-
-        <!-- Dimensions & Generate -->
-        <div class="row">
-            <div class="button-group">
-                <Button icon="pi pi-mobile" @click="store.config.width = 768; store.config.height = 1024"
-                    v-tooltip.top="'Portrait'" severity="secondary" size="small"
-                    :outlined="!(store.config.width === 768 && store.config.height === 1024)" />
-                <Button icon="pi pi-stop" @click="store.config.width = 1024; store.config.height = 1024"
-                    v-tooltip.top="'Square'" severity="secondary" size="small"
-                    :outlined="!(store.config.width === 1024 && store.config.height === 1024)" />
-                <Button icon="pi pi-tablet" @click="store.config.width = 1024; store.config.height = 768"
-                    v-tooltip.top="'Landscape'" severity="secondary" size="small"
-                    :outlined="!(store.config.width === 1024 && store.config.height === 768)" />
+        <!-- Community Proxy / Custom Parameters -->
+        <template v-if="!isMossProvider">
+            <!-- Style -->
+            <div class="row">
+                <Button :label="store.config.artStyle" icon="pi pi-palette" severity="secondary"
+                    class="flex-1 style-trigger-btn" @click="toggleStylePicker" />
+                <Popover ref="stylePickerPopover">
+                    <div class="style-picker-container">
+                        <StylePicker v-model="store.config.artStyle" @select="onStyleSelect" />
+                    </div>
+                </Popover>
+                <Button icon="pi pi-cog" v-tooltip.top="'Manage Styles'" severity="secondary" size="small"
+                    @click="styleManagerVisible = true" />
             </div>
-            <div class="flex-1" style="display: flex; gap: 0.5rem">
-                <Button icon="pi pi-lightbulb" severity="warn" v-tooltip.top="'Random Prompt'" :loading="isRandomizing"
-                    @click="generateRandomPrompt" />
-                <Button label="Generate" icon="pi pi-bolt" @click="generate" :loading="store.isGenerating" fluid
+
+            <!-- CFG -->
+            <div class="row">
+                <span class="hint">CFG {{ store.config.guidanceScale }}</span>
+                <Slider v-model="store.config.guidanceScale" :min="1" :max="20" :step="0.5" class="flex-1" />
+            </div>
+
+            <!-- Count -->
+            <div class="row">
+                <label for="count" class="hint" style="cursor: pointer; min-width: 3rem;">Count {{ store.config.count
+                    }}</label>
+                <Slider v-model="store.config.count" :min="1" :max="30" :step="1" class="flex-1" />
+            </div>
+
+            <!-- Seed -->
+            <div class="row">
+                <Checkbox v-model="store.config.useSeed" :binary="true" inputId="useSeed" />
+                <label for="useSeed" class="hint" style="cursor: pointer; min-width: 2rem;">Seed</label>
+                <InputNumber v-model="store.config.seed" :disabled="!store.config.useSeed" :useGrouping="false"
+                    :placeholder="store.config.useSeed ? '' : 'Random'" class="flex-1" />
+            </div>
+
+            <!-- Dimensions & Generate -->
+            <div class="row">
+                <div class="button-group">
+                    <Button icon="pi pi-mobile" @click="store.config.width = 768; store.config.height = 1024"
+                        v-tooltip.top="'Portrait'" severity="secondary" size="small"
+                        :outlined="!(store.config.width === 768 && store.config.height === 1024)" />
+                    <Button icon="pi pi-stop" @click="store.config.width = 1024; store.config.height = 1024"
+                        v-tooltip.top="'Square'" severity="secondary" size="small"
+                        :outlined="!(store.config.width === 1024 && store.config.height === 1024)" />
+                    <Button icon="pi pi-tablet" @click="store.config.width = 1024; store.config.height = 768"
+                        v-tooltip.top="'Landscape'" severity="secondary" size="small"
+                        :outlined="!(store.config.width === 1024 && store.config.height === 768)" />
+                </div>
+                <div class="flex-1" style="display: flex; gap: 0.5rem">
+                    <Button icon="pi pi-lightbulb" severity="warn" v-tooltip.top="'Random Prompt'"
+                        :loading="isRandomizing" @click="generateRandomPrompt" />
+                    <Button label="Generate" icon="pi pi-bolt" @click="generate" :loading="store.isGenerating" fluid
+                        class="flex-1" />
+                </div>
+            </div>
+        </template>
+
+        <!-- HF MOSS Space Parameters -->
+        <template v-else>
+            <div class="row" data-testid="moss-controls">
+                <SelectButton :modelValue="mossStore.mode" @update:modelValue="mossStore.setMode"
+                    :options="mossModeOptions" optionLabel="label" optionValue="value" :allowEmpty="false" size="small"
+                    fluid />
+            </div>
+
+            <div class="row">
+                <span class="hint" style="min-width: 4.5rem;">Steps {{ mossStore.steps }}</span>
+                <Slider :modelValue="mossStore.steps" @update:modelValue="(v: number | number[]) => mossStore.setSteps(Array.isArray(v) ? v[0] : v)"
+                    :min="mossStepsRange.min" :max="mossStepsRange.max" :step="1" :disabled="mossStepsRange.locked"
                     class="flex-1" />
             </div>
-        </div>
+
+            <div class="row">
+                <span class="hint" style="min-width: 4.5rem;">CFG {{ mossStore.cfg.toFixed(1) }}</span>
+                <Slider :modelValue="mossStore.cfg" @update:modelValue="(v: number | number[]) => mossStore.setCfg(Array.isArray(v) ? v[0] : v)"
+                    :min="1" :max="15" :step="0.1" :disabled="mossCfgLocked" class="flex-1" />
+            </div>
+
+            <div class="row">
+                <span class="hint" style="min-width: 4.5rem;">Batch {{ mossStore.batch }}</span>
+                <Slider :modelValue="mossStore.batch" @update:modelValue="(v: number | number[]) => mossStore.setBatch(Array.isArray(v) ? v[0] : v)"
+                    :min="1" :max="4" :step="1" class="flex-1" />
+            </div>
+
+            <div class="row">
+                <div class="button-group">
+                    <Button v-for="preset in MOSS_DIMENSION_PRESETS" :key="preset.label"
+                        :label="`${preset.width}x${preset.height}`" size="small" severity="secondary"
+                        :outlined="!(mossStore.width === preset.width && mossStore.height === preset.height)"
+                        class="moss-dim-btn"
+                        @click="mossStore.setDimensions(preset.width, preset.height)" />
+                </div>
+            </div>
+
+            <div class="row">
+                <InputNumber :modelValue="mossStore.width"
+                    @update:modelValue="(v: number | null) => mossStore.setDimensions(v ?? mossStore.width, mossStore.height)"
+                    :min="256" :max="2048" :step="16" :useGrouping="false" size="small" fluid />
+                <span class="hint">x</span>
+                <InputNumber :modelValue="mossStore.height"
+                    @update:modelValue="(v: number | null) => mossStore.setDimensions(mossStore.width, v ?? mossStore.height)"
+                    :min="256" :max="2048" :step="16" :useGrouping="false" size="small" fluid />
+            </div>
+
+            <div class="row">
+                <Checkbox v-model="mossUseSeed" :binary="true" inputId="mossUseSeed" />
+                <label for="mossUseSeed" class="hint" style="cursor: pointer; min-width: 2rem;">Seed</label>
+                <InputNumber v-model="mossSeedValue" :disabled="!mossUseSeed" :min="0" :max="MOSS_SEED_MAX"
+                    :useGrouping="false" :placeholder="mossUseSeed ? '' : 'Random (-1)'" size="small" class="flex-1" />
+            </div>
+
+            <div class="moss-estimate-box" data-testid="moss-estimate-box">
+                <div class="hint">
+                    Client estimate: ~{{ mossStore.reservationSeconds }}s GPU · Quota:
+                    {{ mossStore.activeLedger.usedSeconds }}/{{ mossStore.quotaBudgetSeconds }}s
+                </div>
+                <div v-if="mossStore.ledgerLowWarning" class="moss-warn-text">
+                    Low local estimate remaining ({{ mossStore.ledgerRemainingSeconds }}s left).
+                </div>
+                <div v-if="mossBlockReason" class="moss-block-text" data-testid="moss-block-banner">
+                    {{ mossBlockReason }}
+                </div>
+                <div v-if="mossStore.progressMessage" class="moss-progress-text">
+                    {{ mossStore.progressMessage }}
+                </div>
+            </div>
+
+            <div class="row">
+                <Button label="Generate" icon="pi pi-bolt" @click="generate" :loading="store.isGenerating"
+                    :disabled="!store.isGenerating && mossBlockReason !== null" fluid class="flex-1"
+                    data-testid="moss-generate-btn" />
+                <Button v-if="store.isGenerating" label="Cancel" icon="pi pi-times" severity="danger" outlined
+                    @click="cancelGeneration" data-testid="moss-cancel-btn" />
+            </div>
+        </template>
 
         <!-- Style Manager Dialog -->
         <StyleManager v-model:visible="styleManagerVisible" />
 
         <!-- Model Manager Dialog -->
-        <ModelManager v-model:visible="modelManagerVisible" />
+        <ModelManager v-model:visible="modelManagerVisible" :initialTab="modelManagerTab" />
 
         <!-- Prompt Expand Dialog -->
         <Dialog v-model:visible="promptDialogVisible" header="Edit Prompt & Preview" modal maximizable
@@ -695,5 +898,56 @@ const formattedPreviewNegative = computed(() => {
     background-color: color-mix(in srgb, var(--p-primary-400), transparent 85%);
     border-radius: 4px;
     padding: 0 4px;
+}
+
+.provider-block {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+}
+
+.provider-subtitle {
+    font-size: 0.7rem;
+    color: var(--p-surface-400);
+    line-height: 1.25;
+}
+
+.moss-status-row {
+    gap: 0.35rem;
+}
+
+.dimmed-field {
+    opacity: 0.72;
+}
+
+.moss-dim-btn {
+    font-size: 0.7rem !important;
+    padding: 0.2rem 0.38rem !important;
+}
+
+.moss-estimate-box {
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+    font-variant-numeric: tabular-nums;
+}
+
+.moss-warn-text {
+    font-size: 0.72rem;
+    color: var(--p-yellow-400);
+}
+
+.moss-block-text {
+    font-size: 0.74rem;
+    color: var(--p-red-400);
+    background: color-mix(in srgb, var(--p-red-500), transparent 90%);
+    border: 1px solid color-mix(in srgb, var(--p-red-500), transparent 70%);
+    border-radius: 6px;
+    padding: 0.3rem 0.45rem;
+}
+
+.moss-progress-text {
+    font-size: 0.73rem;
+    color: var(--p-primary-300);
 }
 </style>

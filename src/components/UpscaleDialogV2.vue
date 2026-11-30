@@ -18,6 +18,9 @@ const toast = useToast();
 const props = defineProps<{
     visible: boolean;
     imageSrc: string | null;
+    metadataEntries?: [string, string][];
+    stripMetadata?: boolean;
+    seed?: number;
 }>();
 
 const emit = defineEmits(['update:visible']);
@@ -341,7 +344,8 @@ async function runUpscale() {
                 // If empty array, send "auto", else join with comma
                 gpuId: gpuId.value.length === 0 ? 'auto' : gpuId.value.join(','),
                 threads: threads.value.trim() ? threads.value.trim() : null,
-                tta: ttaMode.value
+                tta: ttaMode.value,
+                preserveMetadata: !props.stripMetadata,
             }
         });
 
@@ -390,9 +394,12 @@ async function runUpscale() {
 async function downloadImage() {
     if (!upscaledImageUrl.value) return;
     try {
+        const seedPart = typeof props.seed === 'number' && props.seed >= 0 ? `-seed${props.seed}` : '';
         await saveImageWithDialog({
             sourceUrl: upscaledImageUrl.value,
-            defaultFileName: `upscaled-realesrgan-${upscaleFactor.value}x-${Date.now()}.png`
+            defaultFileName: `upscaled-realesrgan-${upscaleFactor.value}x${seedPart}-${Date.now()}.png`,
+            metadataEntries: props.metadataEntries,
+            stripMetadata: props.stripMetadata,
         });
     } catch (error) {
         console.error('Failed to save upscaled image', error);

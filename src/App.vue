@@ -3,6 +3,7 @@ import { onMounted } from 'vue';
 import ControlPanel from './components/ControlPanel.vue';
 import PromptList from './components/PromptList.vue';
 import ImagePreview from './components/ImagePreview.vue';
+import SavedPromptDock from './components/SavedPromptDock.vue';
 import HistoryPanel from './components/HistoryPanel.vue';
 import { useGeneratorStore } from './stores/generatorStore';
 
@@ -21,9 +22,10 @@ onMounted(() => {
             <PromptList class="prompt-section" />
         </div>
 
-        <!-- Main area: Preview + History -->
+        <!-- Main area: Preview + Saved Prompt Dock + History -->
         <div class="main-area">
             <ImagePreview class="preview-area" />
+            <SavedPromptDock />
             <HistoryPanel class="history-area" />
         </div>
     </div>
@@ -48,6 +50,9 @@ onMounted(() => {
 .control-section {
     padding: 1rem;
     border-bottom: 1px solid var(--p-surface-700);
+    max-height: 62vh;
+    overflow-y: auto;
+    flex-shrink: 0;
 }
 
 .prompt-section {

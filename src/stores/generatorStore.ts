@@ -1,8 +1,19 @@
 import { defineStore } from 'pinia';
-import { generateImage } from '../utils/textToImageApi';
+import { generateImage, getEndpointLabel, resolvePromptStrings } from '../utils/textToImageApi';
 import { saveToCache, loadFromCache, deleteFromCache } from '../utils/imageCache';
+import { useModelsStore } from './modelsStore';
+import { useMossStore } from './mossStore';
+import { MOSS_MODEL_ID, MOSS_MODEL_NAME } from '../utils/mossLogic';
+import type {
+    GenerationSnapshot,
+    InspectedRecord,
+    MossMode,
+    ProviderId,
+    SeedSource,
+} from '../utils/generationSnapshot';
 
 export interface GeneratorConfig {
+    provider: ProviderId;
     prompt: string;
     negative: string;
     artStyle: string;
@@ -19,28 +30,62 @@ export interface GeneratorConfig {
 export interface GeneratedImage {
     id: string;
     seed: number;
+    seedSource?: SeedSource;
     path: string; // Transient Object URL
     createdAt: Date;
     status: 'pending' | 'completed' | 'failed';
     likes: number;
+    errorMessage?: string;
+    format?: 'png' | 'webp';
+    snapshot?: GenerationSnapshot;
+}
+
+export interface PromptGroupConfig extends Omit<GeneratorConfig, 'count' | 'seed' | 'useSeed'> {
+    mode?: MossMode;
+    steps?: number;
 }
 
 export interface PromptGroup {
     id: string;
-    config: Omit<GeneratorConfig, 'count' | 'seed' | 'useSeed'>; // Config without per-image fields
+    config: PromptGroupConfig; // Config without per-image fields
     images: GeneratedImage[];
     createdAt: Date;
 }
 
 // Create a hash key from config (excluding seed, count, useSeed)
-function getConfigHash(config: GeneratorConfig): string {
-    const { prompt, negative, artStyle, model, guidanceScale, width, height, language } = config;
-    return JSON.stringify({ prompt, negative, artStyle, model, guidanceScale, width, height, language });
+function getConfigHash(config: Partial<PromptGroupConfig>): string {
+    const provider = config.provider || 'proxy';
+    const {
+        prompt = '',
+        negative = '',
+        artStyle = '',
+        model = '',
+        guidanceScale = 7,
+        width = 1024,
+        height = 1024,
+        language = 'en',
+        mode,
+        steps,
+    } = config;
+    return JSON.stringify({
+        provider,
+        prompt,
+        negative,
+        artStyle,
+        model,
+        guidanceScale,
+        width,
+        height,
+        language,
+        mode: provider === 'moss' ? mode : undefined,
+        steps: provider === 'moss' ? steps : undefined,
+    });
 }
 
 export const useGeneratorStore = defineStore('generator', {
     state: () => ({
         config: {
+            provider: 'proxy' as ProviderId,
             prompt: "attractive woman",
             negative: "",
             artStyle: "Painted Anime",
@@ -57,6 +102,7 @@ export const useGeneratorStore = defineStore('generator', {
         selectedGroup: null as PromptGroup | null,
         selectedImage: null as GeneratedImage | null,
         isGenerating: false,
+        stripMetadataOnExport: false,
     }),
     getters: {
         // Get sorted groups
@@ -78,15 +124,38 @@ export const useGeneratorStore = defineStore('generator', {
             this.config = { ...this.config, ...newConfig };
         },
 
-        findOrCreateGroup(config: GeneratorConfig): PromptGroup {
+        findOrCreateGroup(config: PromptGroupConfig): PromptGroup {
             const hash = getConfigHash(config);
-            let group = this.promptGroups.find(g => getConfigHash(g.config as GeneratorConfig) === hash);
+            let group = this.promptGroups.find(g => getConfigHash(g.config) === hash);
 
             if (!group) {
-                const { prompt, negative, artStyle, model, guidanceScale, width, height, language } = config;
+                const {
+                    provider = 'proxy',
+                    prompt,
+                    negative,
+                    artStyle,
+                    model,
+                    guidanceScale,
+                    width,
+                    height,
+                    language,
+                    mode,
+                    steps,
+                } = config;
                 group = {
                     id: crypto.randomUUID(),
-                    config: { prompt, negative, artStyle, model, guidanceScale, width, height, language },
+                    config: {
+                        provider,
+                        prompt,
+                        negative,
+                        artStyle,
+                        model,
+                        guidanceScale,
+                        width,
+                        height,
+                        language,
+                        ...(provider === 'moss' ? { mode, steps } : {}),
+                    },
                     images: [],
                     createdAt: new Date()
                 };
@@ -125,19 +194,12 @@ export const useGeneratorStore = defineStore('generator', {
         },
 
         selectGroup(group: PromptGroup | null) {
+            // Browse-only selection: never overwrite the current editable draft (this.config).
             this.selectedGroup = group;
             if (group) {
-                // Sync config so UI reflects selection
-                this.config = {
-                    ...this.config,
-                    ...group.config
-                };
                 if (group.images.length > 0) {
                     const completed = group.images.filter(img => img.status === 'completed');
                     this.selectedImage = completed.length > 0 ? completed[0] : group.images[0];
-                    if (this.selectedImage) {
-                        this.config.seed = this.selectedImage.seed;
-                    }
                 } else {
                     this.selectedImage = null;
                 }
@@ -203,8 +265,16 @@ export const useGeneratorStore = defineStore('generator', {
         },
 
         async loadHistoryImages() {
-            // Initially clear paths to avoid broken stale Object URLs from previous session
-            this.promptGroups.forEach(g => g.images.forEach(img => img.path = ''));
+            // Normalize legacy config shapes and clear stale transient Object URLs
+            if (!this.config.provider) {
+                this.config.provider = 'proxy';
+            }
+            this.promptGroups.forEach(g => {
+                if (!g.config.provider) {
+                    g.config.provider = 'proxy';
+                }
+                g.images.forEach(img => img.path = '');
+            });
 
             const promises: Promise<void>[] = [];
             for (const group of this.promptGroups) {
@@ -216,6 +286,7 @@ export const useGeneratorStore = defineStore('generator', {
                                 img.path = url;
                             } else {
                                 img.status = 'failed';
+                                img.errorMessage = img.errorMessage || 'Cached image missing from local cache';
                             }
                         })());
                     }
@@ -223,7 +294,7 @@ export const useGeneratorStore = defineStore('generator', {
             }
             await Promise.all(promises);
 
-            // Auto-select latest group (top of list)
+            // Auto-select latest group for inspection only (leaves editable draft intact)
             if (this.promptGroups.length > 0) {
                 this.selectGroup(this.promptGroups[0]);
             }
@@ -234,65 +305,123 @@ export const useGeneratorStore = defineStore('generator', {
             this.isGenerating = true;
 
             try {
-                // Translate prompt if Vietnamese
-                let translatedPrompt = this.config.prompt;
-                let translatedNegative = this.config.negative;
+                // Freeze editable draft at invocation time so mid-flight edits cannot mutate history.
+                const frozenDraft: GeneratorConfig = {
+                    ...this.config,
+                    provider: this.config.provider || 'proxy',
+                };
 
-                if (this.config.language === 'vi') {
+                if (frozenDraft.provider === 'moss') {
+                    await this.generateMoss(frozenDraft);
+                    return;
+                }
+
+                const modelsStore = useModelsStore();
+                const customModel = modelsStore.getCustomModelById(frozenDraft.model);
+                const modelName = modelsStore.getModelName(frozenDraft.model);
+                const endpointLabel = getEndpointLabel(frozenDraft.model);
+                const cfgMultiplier = customModel?.cfgMultiplier ?? 1;
+
+                // Translate prompt if Vietnamese
+                let translatedPrompt = frozenDraft.prompt;
+                let translatedNegative = frozenDraft.negative;
+                let translatedFromLanguage: string | undefined;
+
+                if (frozenDraft.language === 'vi') {
                     const { translateToEnglish } = await import('../utils/translate');
-                    translatedPrompt = await translateToEnglish(this.config.prompt, 'vi');
-                    if (this.config.negative) {
-                        translatedNegative = await translateToEnglish(this.config.negative, 'vi');
+                    translatedPrompt = await translateToEnglish(frozenDraft.prompt, 'vi');
+                    if (frozenDraft.negative) {
+                        translatedNegative = await translateToEnglish(frozenDraft.negative, 'vi');
                     }
+                    translatedFromLanguage = 'vi';
                 }
 
                 // Prepare config for API (translated)
-                const apiConfig = {
-                    ...this.config,
+                const apiConfig: GeneratorConfig = {
+                    ...frozenDraft,
                     prompt: translatedPrompt,
                     negative: translatedNegative
                 };
 
-                // Find or create the group for this config (using ORIGINAL prompt/language)
-                // This ensures we save what the user typed, not what we sent to the API
-                const group = this.findOrCreateGroup(this.config);
+                // Find or create the group for this frozen config (using ORIGINAL prompt/language)
+                const group = this.findOrCreateGroup(frozenDraft);
                 this.selectedGroup = group;
 
-                const count = this.config.count;
+                const count = frozenDraft.count;
                 const promises: Promise<void>[] = [];
 
                 for (let i = 0; i < count; i++) {
-                    const baseSeed = this.config.useSeed ? this.config.seed : -1;
+                    const baseSeed = frozenDraft.useSeed ? frozenDraft.seed : -1;
                     const seed = baseSeed === -1 ? Math.floor(Math.random() * 2147483647) : baseSeed + i;
+                    const perImageConfig: GeneratorConfig = { ...apiConfig, seed };
+                    // Resolve style once per image (captures choose(...) randomness deterministically)
+                    const resolvedStrings = resolvePromptStrings(perImageConfig);
 
-                    // Create pending image
+                    const snapshot: GenerationSnapshot = {
+                        version: 1,
+                        provider: 'proxy',
+                        modelId: frozenDraft.model,
+                        modelName,
+                        endpointLabel,
+                        requested: {
+                            prompt: frozenDraft.prompt,
+                            negative: frozenDraft.negative,
+                            artStyle: frozenDraft.artStyle,
+                            language: frozenDraft.language,
+                            guidanceScale: frozenDraft.guidanceScale,
+                            width: frozenDraft.width,
+                            height: frozenDraft.height,
+                            useSeed: frozenDraft.useSeed,
+                            requestedSeed: frozenDraft.seed,
+                            count: frozenDraft.count,
+                        },
+                        resolved: {
+                            prompt: resolvedStrings.prompt,
+                            negative: resolvedStrings.negative,
+                            translatedFromLanguage,
+                            effectiveGuidanceScale: Math.round(frozenDraft.guidanceScale * cfgMultiplier * 10000) / 10000,
+                        },
+                        capturedAt: new Date().toISOString(),
+                    };
+
                     const tempId = crypto.randomUUID();
                     const pendingImage: GeneratedImage = {
                         id: tempId,
                         seed,
+                        seedSource: 'client',
                         path: '',
                         createdAt: new Date(),
                         status: 'pending',
-                        likes: 0
+                        likes: 0,
+                        format: 'png',
+                        snapshot,
                     };
                     this.addImageToGroup(group.id, pendingImage);
 
                     promises.push((async () => {
                         try {
-                            const blob = await generateImage({ ...apiConfig, seed });
+                            const blob = await generateImage(perImageConfig, {
+                                throwOnError: true,
+                                preResolved: resolvedStrings,
+                            });
                             if (blob) {
                                 await saveToCache(tempId, blob);
                                 const objectUrl = URL.createObjectURL(blob);
                                 this.updateGroupImage(group.id, tempId, {
                                     path: objectUrl,
-                                    status: 'completed'
+                                    status: 'completed',
+                                    errorMessage: undefined,
                                 });
                             } else {
                                 throw new Error("No image blob returned");
                             }
                         } catch (e) {
+                            const errMsg = e instanceof Error ? e.message : String(e);
                             console.error("Single image generation failed", e);
-                            this.updateGroupImage(group.id, tempId, { status: 'failed' });
+                            this.updateGroupImage(group.id, tempId, {
+                                status: 'failed',
+                                errorMessage: errMsg,
+                            });
                         }
                     })());
                 }
@@ -306,12 +435,213 @@ export const useGeneratorStore = defineStore('generator', {
             }
         },
 
+        async generateMoss(frozenDraft: GeneratorConfig) {
+            const mossStore = useMossStore();
+            const blockReason = mossStore.getPreFlightBlockReason(frozenDraft.prompt);
+            if (blockReason) {
+                throw new Error(blockReason);
+            }
+
+            const frozenMoss = {
+                mode: mossStore.mode,
+                steps: mossStore.steps,
+                cfg: mossStore.cfg,
+                width: mossStore.width,
+                height: mossStore.height,
+                batch: mossStore.batch,
+                seed: mossStore.seed,
+                endpointHost: mossStore.endpointHost,
+            };
+
+            const groupConfig: PromptGroupConfig = {
+                provider: 'moss',
+                prompt: frozenDraft.prompt,
+                negative: frozenDraft.negative,
+                artStyle: 'No Style',
+                model: MOSS_MODEL_ID,
+                guidanceScale: frozenMoss.cfg,
+                width: frozenMoss.width,
+                height: frozenMoss.height,
+                language: 'en',
+                mode: frozenMoss.mode,
+                steps: frozenMoss.steps,
+            };
+
+            const group = this.findOrCreateGroup(groupConfig);
+            this.selectedGroup = group;
+
+            const requestId = crypto.randomUUID();
+            const pendingIds: string[] = [];
+
+            const snapshotTemplate: GenerationSnapshot = {
+                version: 1,
+                provider: 'moss',
+                modelId: MOSS_MODEL_ID,
+                modelName: MOSS_MODEL_NAME,
+                endpointLabel: frozenMoss.endpointHost,
+                requested: {
+                    prompt: frozenDraft.prompt,
+                    negative: frozenDraft.negative,
+                    language: 'en',
+                    guidanceScale: frozenMoss.cfg,
+                    width: frozenMoss.width,
+                    height: frozenMoss.height,
+                    useSeed: frozenMoss.seed >= 0,
+                    requestedSeed: frozenMoss.seed,
+                    count: frozenMoss.batch,
+                    mode: frozenMoss.mode,
+                    steps: frozenMoss.steps,
+                },
+                resolved: {
+                    prompt: frozenDraft.prompt,
+                    negative: frozenDraft.negative,
+                    effectiveGuidanceScale: frozenMoss.cfg,
+                    effectiveSteps: frozenMoss.steps,
+                    effectiveMode: frozenMoss.mode,
+                },
+                capturedAt: new Date().toISOString(),
+            };
+
+            for (let i = 0; i < frozenMoss.batch; i++) {
+                const tempId = crypto.randomUUID();
+                pendingIds.push(tempId);
+                this.addImageToGroup(group.id, {
+                    id: tempId,
+                    seed: frozenMoss.seed,
+                    seedSource: frozenMoss.seed >= 0 ? 'client' : 'unknown',
+                    path: '',
+                    createdAt: new Date(),
+                    status: 'pending',
+                    likes: 0,
+                    format: 'webp',
+                    snapshot: snapshotTemplate,
+                });
+            }
+
+            try {
+                const res = await mossStore.runGeneration({
+                    requestId,
+                    prompt: frozenDraft.prompt,
+                    negative: frozenDraft.negative,
+                    mode: frozenMoss.mode,
+                    width: frozenMoss.width,
+                    height: frozenMoss.height,
+                    steps: frozenMoss.steps,
+                    guidance: frozenMoss.cfg,
+                    seed: frozenMoss.seed,
+                    batch: frozenMoss.batch,
+                });
+
+                if (res.cancelled) {
+                    for (const id of pendingIds) {
+                        this.updateGroupImage(group.id, id, {
+                            status: 'failed',
+                            errorMessage: 'Cancelled by user.',
+                        });
+                    }
+                    return;
+                }
+
+                for (let i = 0; i < pendingIds.length; i++) {
+                    const id = pendingIds[i];
+                    const item = res.images[i];
+                    if (!item) {
+                        this.updateGroupImage(group.id, id, {
+                            status: 'failed',
+                            errorMessage: 'Missing image item from Space response.',
+                        });
+                        continue;
+                    }
+                    const binary = atob(item.base64);
+                    const bytes = new Uint8Array(binary.length);
+                    for (let j = 0; j < binary.length; j += 1) {
+                        bytes[j] = binary.charCodeAt(j);
+                    }
+                    const mime = item.mimeType || 'image/webp';
+                    const blob = new Blob([bytes], { type: mime });
+                    await saveToCache(id, blob);
+                    const objectUrl = URL.createObjectURL(blob);
+                    this.updateGroupImage(group.id, id, {
+                        seed: item.seed,
+                        seedSource: 'server',
+                        format: mime.includes('png') ? 'png' : 'webp',
+                        path: objectUrl,
+                        status: 'completed',
+                        errorMessage: undefined,
+                    });
+                }
+            } catch (e) {
+                const msg = e instanceof Error ? e.message : String(e);
+                for (const id of pendingIds) {
+                    this.updateGroupImage(group.id, id, {
+                        status: 'failed',
+                        errorMessage: msg,
+                    });
+                }
+                throw e;
+            }
+        },
+
+        async cancelActiveGeneration() {
+            if (this.config.provider === 'moss' || this.isGenerating) {
+                const mossStore = useMossStore();
+                return await mossStore.cancelGeneration();
+            }
+            return false;
+        },
+
+        applyInspectorPrompt(promptText: string) {
+            this.config.prompt = promptText;
+        },
+
+        applyInspectorSettings(record: InspectedRecord) {
+            const updates: Partial<GeneratorConfig> = {
+                prompt: record.displayPrompt,
+                negative: record.negativePrompt,
+            };
+            if (record.provider === 'proxy' || record.provider === 'moss') {
+                updates.provider = record.provider;
+            }
+            if (record.provider === 'moss') {
+                const mossStore = useMossStore();
+                if (record.mode) mossStore.setMode(record.mode);
+                if (typeof record.steps === 'number') mossStore.setSteps(record.steps);
+                if (typeof record.guidanceScale === 'number') mossStore.setCfg(record.guidanceScale);
+                if (typeof record.width === 'number' && typeof record.height === 'number') {
+                    mossStore.setDimensions(record.width, record.height);
+                }
+                mossStore.setSeed(typeof record.seed === 'number' ? record.seed : -1);
+            } else {
+                if (record.modelId) updates.model = record.modelId;
+                if (record.artStyle) updates.artStyle = record.artStyle;
+                if (record.language) updates.language = record.language;
+                if (typeof record.guidanceScale === 'number') updates.guidanceScale = record.guidanceScale;
+                if (typeof record.width === 'number') updates.width = record.width;
+                if (typeof record.height === 'number') updates.height = record.height;
+                if (typeof record.seed === 'number' && record.seed >= 0) {
+                    updates.seed = record.seed;
+                    updates.useSeed = true;
+                } else {
+                    updates.seed = -1;
+                    updates.useSeed = false;
+                }
+            }
+            this.config = { ...this.config, ...updates };
+        },
+
         restore(group: PromptGroup, image?: GeneratedImage) {
-            // Restore config from group
+            // Explicit restore helper (does not trigger generation)
+            const updates: Partial<GeneratorConfig> = {
+                ...group.config,
+                provider: group.config.provider || 'proxy',
+            };
+            if (image && image.seed >= 0) {
+                updates.seed = image.seed;
+                updates.useSeed = true;
+            }
             this.config = {
                 ...this.config,
-                ...group.config,
-                seed: image?.seed ?? -1
+                ...updates,
             };
             this.selectedGroup = group;
             if (image) {
