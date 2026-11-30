@@ -104,6 +104,7 @@ export const useGeneratorStore = defineStore('generator', {
         selectedGroup: null as PromptGroup | null,
         selectedImage: null as GeneratedImage | null,
         isGenerating: false,
+        lastGenerationError: '',
         stripMetadataOnExport: false,
     }),
     getters: {
@@ -267,6 +268,10 @@ export const useGeneratorStore = defineStore('generator', {
         },
 
         async loadHistoryImages() {
+            // Always clear transient generation lock & stale pending items from prior sessions
+            this.isGenerating = false;
+            this.lastGenerationError = '';
+
             // Normalize legacy config shapes and clear stale transient Object URLs
             if (!this.config.provider) {
                 this.config.provider = 'proxy';
@@ -278,7 +283,13 @@ export const useGeneratorStore = defineStore('generator', {
                 if (!g.config.provider) {
                     g.config.provider = 'proxy';
                 }
-                g.images.forEach(img => img.path = '');
+                g.images.forEach(img => {
+                    img.path = '';
+                    if (img.status === 'pending') {
+                        img.status = 'failed';
+                        img.errorMessage = img.errorMessage || 'Generation interrupted when app closed.';
+                    }
+                });
             });
 
             const promises: Promise<void>[] = [];
@@ -308,6 +319,7 @@ export const useGeneratorStore = defineStore('generator', {
         async generate() {
             if (this.isGenerating) return;
             this.isGenerating = true;
+            this.lastGenerationError = '';
 
             try {
                 // Freeze editable draft at invocation time so mid-flight edits cannot mutate history.
@@ -455,6 +467,8 @@ export const useGeneratorStore = defineStore('generator', {
                 }
 
             } catch (error) {
+                const msg = error instanceof Error ? error.message : String(error);
+                this.lastGenerationError = msg;
                 console.error("Generation batch failed:", error);
             } finally {
                 this.isGenerating = false;
@@ -871,11 +885,21 @@ export const useGeneratorStore = defineStore('generator', {
         },
 
         async cancelActiveGeneration() {
-            if (this.config.provider === 'moss' || this.isGenerating) {
+            let cancelled = false;
+            if (this.config.provider === 'moss') {
                 const mossStore = useMossStore();
-                return await mossStore.cancelGeneration();
+                cancelled = await mossStore.cancelGeneration();
             }
-            return false;
+            if (this.selectedGroup) {
+                for (const img of this.selectedGroup.images) {
+                    if (img.status === 'pending') {
+                        img.status = 'failed';
+                        img.errorMessage = 'Cancelled by user.';
+                    }
+                }
+            }
+            this.isGenerating = false;
+            return cancelled || true;
         },
 
         applyInspectorPrompt(promptText: string) {

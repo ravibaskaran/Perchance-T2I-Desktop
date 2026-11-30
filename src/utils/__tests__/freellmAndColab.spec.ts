@@ -250,4 +250,67 @@ describe('FreeLLMAPI, headless shared Colab, and scalable provider UI', () => {
         expect(mm.find('[data-testid="settings-nav-freellm"]').exists()).toBe(true);
         expect(mm.find('[data-testid="settings-nav-colab"]').exists()).toBe(true);
     });
+
+    it('clears persisted isGenerating lock and interrupted pending images on startup and cancel', async () => {
+        localStorage.setItem(
+            'generator',
+            JSON.stringify({
+                isGenerating: true,
+                lastGenerationError: 'stale crash error',
+                promptGroups: [
+                    {
+                        id: 'grp-stale',
+                        createdAt: 1700000000000,
+                        config: {
+                            provider: 'perchance',
+                            prompt: 'test',
+                            negative: '',
+                            artStyle: 'No Style',
+                            model: 'zimage',
+                            guidanceScale: 7,
+                            width: 1024,
+                            height: 1024,
+                            language: 'en',
+                        },
+                        images: [
+                            {
+                                id: 'img-pending',
+                                seed: 123,
+                                path: '',
+                                createdAt: 1700000000000,
+                                status: 'pending',
+                                likes: 0,
+                            },
+                        ],
+                    },
+                ],
+            }),
+        );
+
+        const pinia = createPinia();
+        pinia.use(localStoragePlugin);
+        createApp({}).use(pinia);
+        setActivePinia(pinia);
+
+        const genStore = useGeneratorStore();
+        expect(genStore.isGenerating).toBe(false);
+        expect(genStore.lastGenerationError).toBe('');
+
+        await genStore.loadHistoryImages();
+        expect(genStore.isGenerating).toBe(false);
+        expect(genStore.promptGroups[0].images[0].status).toBe('failed');
+        expect(genStore.promptGroups[0].images[0].errorMessage).toContain('interrupted');
+
+        genStore.isGenerating = true;
+        genStore.promptGroups[0].images[0].status = 'pending';
+        await nextTick();
+        const saved = JSON.parse(localStorage.getItem('generator') || '{}');
+        expect(saved.isGenerating).toBeUndefined();
+        expect(saved.lastGenerationError).toBeUndefined();
+
+        await genStore.cancelActiveGeneration();
+        expect(genStore.isGenerating).toBe(false);
+        expect(genStore.promptGroups[0].images[0].status).toBe('failed');
+        expect(genStore.promptGroups[0].images[0].errorMessage).toBe('Cancelled by user.');
+    });
 });

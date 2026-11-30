@@ -282,6 +282,14 @@ const currentLanguage = computed(() => {
 const generate = async () => {
     try {
         await store.generate();
+        if (store.lastGenerationError) {
+            toast.add({
+                severity: 'error',
+                summary: 'Generation Failed',
+                detail: store.lastGenerationError,
+                life: 5000,
+            });
+        }
     } catch (e) {
         toast.add({
             severity: 'error',
@@ -662,6 +670,8 @@ const formattedPreviewNegative = computed(() => {
                     <Button label="Generate" icon="pi pi-bolt" @click="generate" :loading="store.isGenerating"
                         :disabled="!store.isGenerating && ((isPollinationsProvider && pollinationsBlockReason !== null) || (isFreellmProvider && freellmBlockReason !== null))"
                         fluid class="flex-1" />
+                    <Button v-if="store.isGenerating" icon="pi pi-times" severity="danger" outlined
+                        v-tooltip.top="'Stop / Reset Generation'" @click="cancelGeneration" />
                 </div>
             </div>
         </template>

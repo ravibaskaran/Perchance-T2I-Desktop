@@ -14,11 +14,43 @@ export function localStoragePlugin(context: PiniaPluginContext) {
         return;
     }
 
+    // Transient runtime keys that must never survive app restarts
+    const transientKeysByStore: Record<string, string[]> = {
+        generator: ['isGenerating', 'lastGenerationError'],
+        models: [
+            'colabHealth',
+            'colabStatusDetail',
+            'colabLogs',
+            'colabManagedPorts',
+            'colabStartingAll',
+            'colabStartAllCancelled',
+        ],
+        moss: ['spaceStatus', 'statusDetail', 'progressMessage', 'tokenStatus', 'isPinging', 'isInspecting'],
+        pollinations: ['tokenStatus', 'isRefreshingModels', 'lastError'],
+        freellm: ['tokenStatus', 'isSyncing', 'lastError'],
+    };
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const sanitizeState = (id: string, raw: Record<string, any>): Record<string, any> => {
+        const excluded = transientKeysByStore[id];
+        if (!excluded || excluded.length === 0) return raw;
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const copy: Record<string, any> = { ...raw };
+        for (const k of excluded) {
+            delete copy[k];
+        }
+        return copy;
+    };
+
     // Load state from localStorage on initialization
     const savedState = localStorage.getItem(store.$id);
     if (savedState) {
         try {
-            store.$patch(JSON.parse(savedState));
+            const parsed = JSON.parse(savedState);
+            if (parsed && typeof parsed === 'object') {
+                // eslint-disable-next-line @typescript-eslint/no-explicit-any
+                store.$patch(sanitizeState(store.$id, parsed as Record<string, any>));
+            }
         } catch (error) {
             console.error(`Failed to load state for store ${store.$id}:`, error);
         }
@@ -30,7 +62,10 @@ export function localStoragePlugin(context: PiniaPluginContext) {
             try {
                 // specifically for generator store, we might want to ensure we don't save excessive data
                 // but the previous plugin saved everything, so we'll stick to that for now to maintain behavior
-                localStorage.setItem(store.$id, JSON.stringify(state));
+                localStorage.setItem(
+                    store.$id,
+                    JSON.stringify(sanitizeState(store.$id, state as Record<string, unknown>))
+                );
             } catch (error) {
                 console.error(`Failed to save state for store ${store.$id}:`, error);
             }
