@@ -128,10 +128,18 @@ const handleDownload = async () => {
                 <p>Generating...</p>
             </div>
 
-            <div v-else-if="store.selectedImage.status === 'failed'" class="centered-content"
+            <div v-else-if="store.selectedImage.status === 'failed'" class="centered-content failed-box"
                 style="color: var(--p-red-500);">
                 <i class="pi pi-exclamation-triangle" style="font-size: 3rem;"></i>
-                <p style="font-size: 1.25rem;">Generation Failed</p>
+                <p style="font-size: 1.25rem; margin: 0;">Generation Failed</p>
+                <div v-if="store.selectedImage.errorMessage" class="failed-detail" data-testid="failed-detail">
+                    {{ store.selectedImage.errorMessage }}
+                </div>
+                <div v-if="store.selectedImage.errorMessage && /127\.0\.0\.1:250[456]/.test(store.selectedImage.errorMessage)"
+                    class="failed-hint">
+                    This Colab model requires the local ColabImageAPI server on ports 2504 to 2506. Start it in Manage
+                    Models or switch to another provider.
+                </div>
             </div>
 
             <template v-else>
@@ -280,5 +288,27 @@ const handleDownload = async () => {
     /* Fixed width to prevent layout shift */
     display: inline-block;
     text-align: center;
+}
+
+.failed-box {
+    max-width: 36rem;
+    padding: 1.25rem;
+}
+
+.failed-detail {
+    font-size: 0.85rem;
+    line-height: 1.4;
+    color: var(--p-surface-200);
+    background: rgba(239, 68, 68, 0.12);
+    border: 1px solid rgba(239, 68, 68, 0.35);
+    border-radius: 8px;
+    padding: 0.65rem 0.85rem;
+    word-break: break-word;
+    user-select: text;
+}
+
+.failed-hint {
+    font-size: 0.78rem;
+    color: var(--p-surface-400);
 }
 </style>

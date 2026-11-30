@@ -1,7 +1,32 @@
 import { defineStore } from 'pinia';
+import { invoke } from '@tauri-apps/api/core';
 import { models as builtInModelList, type ModelInfo } from '../constants/models';
+import { isTauri } from '../utils/saveImage';
 
 export type ResponseOutputType = 'json' | 'image';
+export type ColabHealthStatus = 'unknown' | 'checking' | 'online' | 'offline';
+
+export function isColabLocalUrl(url?: string): boolean {
+    if (!url) return false;
+    return /127\.0\.0\.1:(2504|2505|2506)|localhost:(2504|2505|2506)/i.test(url);
+}
+
+export function getColabOrigin(url?: string): string | null {
+    if (!url || !isColabLocalUrl(url)) return null;
+    try {
+        return new URL(url).origin;
+    } catch {
+        return null;
+    }
+}
+
+export function getColabScriptForUrl(url?: string): string | null {
+    if (!url) return null;
+    if (url.includes(':2504')) return 'run_zimage_colab_api.bat';
+    if (url.includes(':2505')) return 'run_qwen_colab_api.bat';
+    if (url.includes(':2506')) return 'run_minimax_h3_colab_api.bat';
+    return null;
+}
 
 export interface CustomModel {
     id: string;
@@ -29,6 +54,10 @@ export interface SelectableModel {
     name: string;
     isBuiltIn: boolean;
     isNew?: boolean;
+    deprecated?: boolean;
+    sfwOnly?: boolean;
+    note?: string;
+    url?: string;
 }
 
 export const MODEL_PRESETS: ModelPreset[] = [
@@ -230,12 +259,19 @@ function createDefaultColabModels(): CustomModel[] {
 interface ModelsState {
     builtInEnabled: Record<string, boolean>;
     customModels: CustomModel[];
+    colabRepoPath: string;
+    // Transient runtime status for local Colab servers
+    colabHealth: Record<string, ColabHealthStatus>;
+    colabStatusDetail: string;
 }
 
 export const useModelsStore = defineStore('models', {
     state: (): ModelsState => ({
         builtInEnabled: Object.fromEntries(builtInModelList.map(m => [m.id, true])),
         customModels: createDefaultColabModels(),
+        colabRepoPath: '',
+        colabHealth: {},
+        colabStatusDetail: '',
     }),
 
     getters: {
@@ -254,6 +290,9 @@ export const useModelsStore = defineStore('models', {
                     name: m.name,
                     isBuiltIn: true,
                     isNew: m.isNew,
+                    deprecated: m.deprecated,
+                    sfwOnly: m.sfwOnly,
+                    note: m.note,
                 }));
 
             const enabledCustom: SelectableModel[] = state.customModels
@@ -262,6 +301,7 @@ export const useModelsStore = defineStore('models', {
                     id: m.id,
                     name: m.name,
                     isBuiltIn: false,
+                    url: m.url,
                 }));
 
             return [...enabledBuiltIn, ...enabledCustom];
@@ -354,6 +394,77 @@ export const useModelsStore = defineStore('models', {
                 }
             }
             return updated;
+        },
+
+        setColabRepoPath(repoPath: string) {
+            this.colabRepoPath = repoPath.trim();
+        },
+
+        async checkColabHealth(url?: string): Promise<{ ok: boolean; detail: string }> {
+            const origin = getColabOrigin(url);
+            if (!origin) {
+                return { ok: false, detail: 'Not a local ColabImageAPI endpoint.' };
+            }
+            const healthUrl = `${origin}/health`;
+            this.colabHealth = { ...this.colabHealth, [origin]: 'checking' };
+            try {
+                if (isTauri()) {
+                    const res = await invoke<{ ok: boolean; status: number; bodyText?: string | null }>('custom_http_request', {
+                        request: {
+                            url: healthUrl,
+                            method: 'GET',
+                            headers: {},
+                            body: null,
+                        },
+                    });
+                    if (res.ok) {
+                        this.colabHealth = { ...this.colabHealth, [origin]: 'online' };
+                        this.colabStatusDetail = `${origin} online (${res.status}).`;
+                        return { ok: true, detail: this.colabStatusDetail };
+                    }
+                    this.colabHealth = { ...this.colabHealth, [origin]: 'offline' };
+                    this.colabStatusDetail = `${origin} returned HTTP ${res.status}.`;
+                    return { ok: false, detail: this.colabStatusDetail };
+                }
+                const resp = await fetch(healthUrl, { method: 'GET' });
+                const ok = resp.ok;
+                this.colabHealth = { ...this.colabHealth, [origin]: ok ? 'online' : 'offline' };
+                this.colabStatusDetail = `${origin} ${ok ? 'online' : `HTTP ${resp.status}`}.`;
+                return { ok, detail: this.colabStatusDetail };
+            } catch (e) {
+                this.colabHealth = { ...this.colabHealth, [origin]: 'offline' };
+                const msg = e instanceof Error ? e.message : String(e);
+                this.colabStatusDetail = `${origin} offline (${msg}).`;
+                return { ok: false, detail: this.colabStatusDetail };
+            }
+        },
+
+        async checkAllColabHealth(): Promise<void> {
+            const seen = new Set<string>();
+            const targets: string[] = [];
+            for (const m of this.customModels) {
+                const origin = getColabOrigin(m.url);
+                if (origin && !seen.has(origin)) {
+                    seen.add(origin);
+                    targets.push(m.url);
+                }
+            }
+            await Promise.all(targets.map((url) => this.checkColabHealth(url)));
+        },
+
+        async launchColabScript(scriptName: string): Promise<string> {
+            if (!isTauri()) {
+                throw new Error('Launching local Colab scripts requires the desktop app.');
+            }
+            if (!this.colabRepoPath.trim()) {
+                throw new Error('Set your ColabImageAPI folder path first in Manage Models -> Custom Models.');
+            }
+            const msg = await invoke<string>('launch_colab_server', {
+                repoPath: this.colabRepoPath.trim(),
+                scriptName,
+            });
+            this.colabStatusDetail = msg;
+            return msg;
         },
     },
 });

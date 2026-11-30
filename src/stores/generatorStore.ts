@@ -3,6 +3,7 @@ import { generateImage, getEndpointLabel, resolvePromptStrings } from '../utils/
 import { saveToCache, loadFromCache, deleteFromCache } from '../utils/imageCache';
 import { useModelsStore } from './modelsStore';
 import { useMossStore } from './mossStore';
+import { usePollinationsStore } from './pollinationsStore';
 import { MOSS_MODEL_ID, MOSS_MODEL_NAME } from '../utils/mossLogic';
 import type {
     GenerationSnapshot,
@@ -36,7 +37,7 @@ export interface GeneratedImage {
     status: 'pending' | 'completed' | 'failed';
     likes: number;
     errorMessage?: string;
-    format?: 'png' | 'webp';
+    format?: 'png' | 'webp' | 'jpg';
     snapshot?: GenerationSnapshot;
 }
 
@@ -315,6 +316,10 @@ export const useGeneratorStore = defineStore('generator', {
                     await this.generateMoss(frozenDraft);
                     return;
                 }
+                if (frozenDraft.provider === 'pollinations') {
+                    await this.generatePollinations(frozenDraft);
+                    return;
+                }
 
                 const modelsStore = useModelsStore();
                 const customModel = modelsStore.getCustomModelById(frozenDraft.model);
@@ -348,7 +353,7 @@ export const useGeneratorStore = defineStore('generator', {
                 this.selectedGroup = group;
 
                 const count = frozenDraft.count;
-                const promises: Promise<void>[] = [];
+                const tasks: Array<() => Promise<void>> = [];
 
                 for (let i = 0; i < count; i++) {
                     const baseSeed = frozenDraft.useSeed ? frozenDraft.seed : -1;
@@ -398,7 +403,7 @@ export const useGeneratorStore = defineStore('generator', {
                     };
                     this.addImageToGroup(group.id, pendingImage);
 
-                    promises.push((async () => {
+                    tasks.push(async () => {
                         try {
                             const blob = await generateImage(perImageConfig, {
                                 throwOnError: true,
@@ -423,15 +428,139 @@ export const useGeneratorStore = defineStore('generator', {
                                 errorMessage: errMsg,
                             });
                         }
-                    })());
+                    });
                 }
 
-                await Promise.all(promises);
+                // Custom/local endpoints (such as single-GPU ColabImageAPI) run sequentially to avoid GPU contention.
+                if (customModel) {
+                    for (const runTask of tasks) {
+                        await runTask();
+                    }
+                } else {
+                    await Promise.all(tasks.map((runTask) => runTask()));
+                }
 
             } catch (error) {
                 console.error("Generation batch failed:", error);
             } finally {
                 this.isGenerating = false;
+            }
+        },
+
+        async generatePollinations(frozenDraft: GeneratorConfig) {
+            const pollinationsStore = usePollinationsStore();
+            const blockReason = pollinationsStore.getPreFlightBlockReason(frozenDraft.prompt);
+            if (blockReason) {
+                throw new Error(blockReason);
+            }
+
+            const modelId = pollinationsStore.effectiveModelId;
+            const modelName = pollinationsStore.effectiveModelName;
+
+            let translatedPrompt = frozenDraft.prompt;
+            let translatedNegative = frozenDraft.negative;
+            let translatedFromLanguage: string | undefined;
+
+            if (frozenDraft.language === 'vi') {
+                const { translateToEnglish } = await import('../utils/translate');
+                translatedPrompt = await translateToEnglish(frozenDraft.prompt, 'vi');
+                if (frozenDraft.negative) {
+                    translatedNegative = await translateToEnglish(frozenDraft.negative, 'vi');
+                }
+                translatedFromLanguage = 'vi';
+            }
+
+            const apiConfig: GeneratorConfig = {
+                ...frozenDraft,
+                model: modelId,
+                prompt: translatedPrompt,
+                negative: translatedNegative,
+            };
+
+            const group = this.findOrCreateGroup({
+                ...frozenDraft,
+                model: modelId,
+            });
+            this.selectedGroup = group;
+
+            const count = frozenDraft.count;
+            for (let i = 0; i < count; i++) {
+                const tempId = crypto.randomUUID();
+                const reqSeed = frozenDraft.useSeed && frozenDraft.seed >= 0
+                    ? frozenDraft.seed + i
+                    : Math.floor(Math.random() * 2147483647);
+
+                const resolved = resolvePromptStrings(apiConfig);
+                const snapshot: GenerationSnapshot = {
+                    version: 1,
+                    provider: 'pollinations',
+                    modelId,
+                    modelName,
+                    endpointLabel: 'gen.pollinations.ai',
+                    requested: {
+                        prompt: frozenDraft.prompt,
+                        negative: frozenDraft.negative,
+                        artStyle: frozenDraft.artStyle,
+                        language: frozenDraft.language,
+                        guidanceScale: frozenDraft.guidanceScale,
+                        width: frozenDraft.width,
+                        height: frozenDraft.height,
+                        useSeed: frozenDraft.useSeed,
+                        requestedSeed: frozenDraft.seed,
+                        count,
+                    },
+                    resolved: {
+                        prompt: resolved.prompt,
+                        negative: resolved.negative,
+                        translatedFromLanguage,
+                        effectiveGuidanceScale: frozenDraft.guidanceScale,
+                    },
+                    capturedAt: new Date().toISOString(),
+                };
+
+                this.addImageToGroup(group.id, {
+                    id: tempId,
+                    seed: reqSeed,
+                    seedSource: 'client',
+                    path: '',
+                    createdAt: new Date(),
+                    status: 'pending',
+                    likes: 0,
+                    format: 'jpg',
+                    snapshot,
+                });
+
+                try {
+                    const res = await pollinationsStore.runGeneration({
+                        prompt: resolved.prompt,
+                        negativePrompt: resolved.negative,
+                        width: frozenDraft.width,
+                        height: frozenDraft.height,
+                        seed: reqSeed,
+                    });
+                    const binary = atob(res.base64);
+                    const bytes = new Uint8Array(binary.length);
+                    for (let j = 0; j < binary.length; j += 1) {
+                        bytes[j] = binary.charCodeAt(j);
+                    }
+                    const mime = res.mimeType || 'image/jpeg';
+                    const blob = new Blob([bytes], { type: mime });
+                    await saveToCache(tempId, blob);
+                    const objectUrl = URL.createObjectURL(blob);
+                    const format = mime.includes('png') ? 'png' : mime.includes('webp') ? 'webp' : 'jpg';
+                    this.updateGroupImage(group.id, tempId, {
+                        path: objectUrl,
+                        format,
+                        status: 'completed',
+                        errorMessage: undefined,
+                    });
+                } catch (err) {
+                    const msg = err instanceof Error ? err.message : String(err);
+                    this.updateGroupImage(group.id, tempId, {
+                        status: 'failed',
+                        errorMessage: msg,
+                    });
+                }
             }
         },
 
@@ -442,13 +571,19 @@ export const useGeneratorStore = defineStore('generator', {
                 throw new Error(blockReason);
             }
 
+            const profile = mossStore.activeProfile;
+            const isGeneric = profile.kind === 'gradio_generic';
+            const effectiveBatch = isGeneric ? 1 : mossStore.batch;
+            const modelId = isGeneric ? profile.id : MOSS_MODEL_ID;
+            const modelName = isGeneric ? profile.name : MOSS_MODEL_NAME;
+
             const frozenMoss = {
                 mode: mossStore.mode,
                 steps: mossStore.steps,
                 cfg: mossStore.cfg,
                 width: mossStore.width,
                 height: mossStore.height,
-                batch: mossStore.batch,
+                batch: effectiveBatch,
                 seed: mossStore.seed,
                 endpointHost: mossStore.endpointHost,
             };
@@ -458,12 +593,12 @@ export const useGeneratorStore = defineStore('generator', {
                 prompt: frozenDraft.prompt,
                 negative: frozenDraft.negative,
                 artStyle: 'No Style',
-                model: MOSS_MODEL_ID,
+                model: modelId,
                 guidanceScale: frozenMoss.cfg,
                 width: frozenMoss.width,
                 height: frozenMoss.height,
                 language: 'en',
-                mode: frozenMoss.mode,
+                mode: isGeneric ? undefined : frozenMoss.mode,
                 steps: frozenMoss.steps,
             };
 
@@ -476,8 +611,8 @@ export const useGeneratorStore = defineStore('generator', {
             const snapshotTemplate: GenerationSnapshot = {
                 version: 1,
                 provider: 'moss',
-                modelId: MOSS_MODEL_ID,
-                modelName: MOSS_MODEL_NAME,
+                modelId,
+                modelName,
                 endpointLabel: frozenMoss.endpointHost,
                 requested: {
                     prompt: frozenDraft.prompt,
@@ -489,7 +624,7 @@ export const useGeneratorStore = defineStore('generator', {
                     useSeed: frozenMoss.seed >= 0,
                     requestedSeed: frozenMoss.seed,
                     count: frozenMoss.batch,
-                    mode: frozenMoss.mode,
+                    mode: isGeneric ? undefined : frozenMoss.mode,
                     steps: frozenMoss.steps,
                 },
                 resolved: {
@@ -497,7 +632,7 @@ export const useGeneratorStore = defineStore('generator', {
                     negative: frozenDraft.negative,
                     effectiveGuidanceScale: frozenMoss.cfg,
                     effectiveSteps: frozenMoss.steps,
-                    effectiveMode: frozenMoss.mode,
+                    effectiveMode: isGeneric ? undefined : frozenMoss.mode,
                 },
                 capturedAt: new Date().toISOString(),
             };
@@ -599,11 +734,14 @@ export const useGeneratorStore = defineStore('generator', {
                 prompt: record.displayPrompt,
                 negative: record.negativePrompt,
             };
-            if (record.provider === 'proxy' || record.provider === 'moss') {
+            if (record.provider === 'proxy' || record.provider === 'pollinations' || record.provider === 'moss') {
                 updates.provider = record.provider;
             }
             if (record.provider === 'moss') {
                 const mossStore = useMossStore();
+                if (record.modelId && mossStore.profiles.some((p) => p.id === record.modelId)) {
+                    mossStore.selectProfile(record.modelId);
+                }
                 if (record.mode) mossStore.setMode(record.mode);
                 if (typeof record.steps === 'number') mossStore.setSteps(record.steps);
                 if (typeof record.guidanceScale === 'number') mossStore.setCfg(record.guidanceScale);
@@ -611,6 +749,27 @@ export const useGeneratorStore = defineStore('generator', {
                     mossStore.setDimensions(record.width, record.height);
                 }
                 mossStore.setSeed(typeof record.seed === 'number' ? record.seed : -1);
+            } else if (record.provider === 'pollinations') {
+                const pollinationsStore = usePollinationsStore();
+                if (record.modelId) {
+                    if (pollinationsStore.availableModels.some((m) => m.id === record.modelId)) {
+                        pollinationsStore.modelId = record.modelId;
+                        pollinationsStore.customModelId = '';
+                    } else {
+                        pollinationsStore.customModelId = record.modelId;
+                    }
+                }
+                if (record.artStyle) updates.artStyle = record.artStyle;
+                if (record.language) updates.language = record.language;
+                if (typeof record.width === 'number') updates.width = record.width;
+                if (typeof record.height === 'number') updates.height = record.height;
+                if (typeof record.seed === 'number' && record.seed >= 0) {
+                    updates.seed = record.seed;
+                    updates.useSeed = true;
+                } else {
+                    updates.seed = -1;
+                    updates.useSeed = false;
+                }
             } else {
                 if (record.modelId) updates.model = record.modelId;
                 if (record.artStyle) updates.artStyle = record.artStyle;

@@ -3,11 +3,14 @@ import { ref, computed, watch } from 'vue';
 import {
     useModelsStore,
     MODEL_PRESETS,
+    getColabOrigin,
+    isColabLocalUrl,
     type CustomModel,
     type ModelPreset,
     type ResponseOutputType,
 } from '../stores/modelsStore';
-import { useMossStore } from '../stores/mossStore';
+import { useMossStore, type HfSpaceProfileKind } from '../stores/mossStore';
+import { usePollinationsStore } from '../stores/pollinationsStore';
 import { MOSS_DEFAULT_BASE_URL } from '../utils/mossLogic';
 import Dialog from 'primevue/dialog';
 import Button from 'primevue/button';
@@ -27,7 +30,7 @@ import { useToast } from 'primevue/usetoast';
 
 const props = defineProps<{
     visible: boolean;
-    initialTab?: 'custom' | 'builtin' | 'moss';
+    initialTab?: 'custom' | 'builtin' | 'pollinations' | 'moss';
 }>();
 
 const emit = defineEmits<{
@@ -36,15 +39,37 @@ const emit = defineEmits<{
 
 const modelsStore = useModelsStore();
 const mossStore = useMossStore();
+const pollinationsStore = usePollinationsStore();
 const confirm = useConfirm();
 const toast = useToast();
 
 const activeTabIndex = ref(0);
 const tokenInput = ref('');
+const pollinationsTokenInput = ref('');
+const colabRepoDraft = ref(modelsStore.colabRepoPath);
 const spaceUrlDraft = ref(mossStore.spaceBaseUrl);
+const spaceNameDraft = ref(mossStore.activeProfile.name);
+const spaceKindDraft = ref<HfSpaceProfileKind>(mossStore.activeProfile.kind);
+const spaceApiNameDraft = ref(mossStore.activeProfile.apiName);
+
+const spaceKindOptions = [
+    { label: 'MOSS-Image-SFT (9-arg)', value: 'moss_9arg' as HfSpaceProfileKind },
+    { label: 'Generic Gradio (Flux / SDXL / Custom)', value: 'gradio_generic' as HfSpaceProfileKind },
+];
+
+const syncSpaceDrafts = () => {
+    mossStore.ensureProfilesInitialized();
+    const prof = mossStore.activeProfile;
+    spaceUrlDraft.value = prof.baseUrl;
+    spaceNameDraft.value = prof.name;
+    spaceKindDraft.value = prof.kind;
+    spaceApiNameDraft.value = prof.apiName;
+};
 
 const syncInitialTab = () => {
     if (props.initialTab === 'moss') {
+        activeTabIndex.value = 3;
+    } else if (props.initialTab === 'pollinations') {
         activeTabIndex.value = 2;
     } else if (props.initialTab === 'builtin') {
         activeTabIndex.value = 1;
@@ -58,16 +83,19 @@ watch(
     (isOpen) => {
         if (isOpen) {
             syncInitialTab();
-            spaceUrlDraft.value = mossStore.spaceBaseUrl;
+            syncSpaceDrafts();
+            colabRepoDraft.value = modelsStore.colabRepoPath;
             void mossStore.refreshTokenStatus();
+            void pollinationsStore.refreshTokenStatus();
         } else {
             tokenInput.value = '';
+            pollinationsTokenInput.value = '';
         }
     }
 );
 
-const tokenSourceLabel = computed(() => {
-    switch (mossStore.tokenStatus.source) {
+const formatTokenSource = (source: string) => {
+    switch (source) {
         case 'credential_manager':
             return 'Windows Credential Manager';
         case 'config_file':
@@ -76,20 +104,165 @@ const tokenSourceLabel = computed(() => {
             return 'Env: HF_TOKEN';
         case 'env_moss_hf_token':
             return 'Env: MOSS_HF_TOKEN';
+        case 'env_pollinations_api_key':
+            return 'Env: POLLINATIONS_API_KEY';
         default:
             return 'Not configured';
     }
-});
+};
 
-const handleSaveMossUrl = () => {
-    mossStore.setSpaceBaseUrl(spaceUrlDraft.value);
-    spaceUrlDraft.value = mossStore.spaceBaseUrl;
-    toast.add({ severity: 'success', summary: 'Saved', detail: 'HF MOSS Space URL updated.', life: 2000 });
+const tokenSourceLabel = computed(() => formatTokenSource(mossStore.tokenStatus.source));
+const pollinationsTokenSourceLabel = computed(() => formatTokenSource(pollinationsStore.tokenStatus.source));
+
+const handleSavePollinationsToken = async () => {
+    const trimmed = pollinationsTokenInput.value.trim();
+    if (!trimmed) {
+        toast.add({ severity: 'error', summary: 'Error', detail: 'Enter your Pollinations API key first.', life: 2500 });
+        return;
+    }
+    try {
+        const status = await pollinationsStore.saveToken(trimmed);
+        pollinationsTokenInput.value = '';
+        toast.add({
+            severity: 'success',
+            summary: 'API Key Saved',
+            detail:
+                status.source === 'credential_manager'
+                    ? 'Stored securely in Windows Credential Manager.'
+                    : 'Stored in local fallback credential file.',
+            life: 2500,
+        });
+    } catch (e) {
+        toast.add({
+            severity: 'error',
+            summary: 'Save Failed',
+            detail: e instanceof Error ? e.message : String(e),
+            life: 3000,
+        });
+    }
+};
+
+const handleClearPollinationsToken = async () => {
+    await pollinationsStore.clearToken();
+    pollinationsTokenInput.value = '';
+    toast.add({ severity: 'info', summary: 'Cleared', detail: 'Saved Pollinations API key removed.', life: 2000 });
+};
+
+const handleRefreshPollinationsModels = async () => {
+    try {
+        const list = await pollinationsStore.refreshModels();
+        toast.add({
+            severity: 'success',
+            summary: 'Models Updated',
+            detail: `${list.length} Pollinations image model(s) available.`,
+            life: 2500,
+        });
+    } catch (e) {
+        toast.add({
+            severity: 'error',
+            summary: 'Refresh Failed',
+            detail: e instanceof Error ? e.message : String(e),
+            life: 3000,
+        });
+    }
+};
+
+const handleSelectSpaceProfile = (profileId: string) => {
+    mossStore.selectProfile(profileId);
+    syncSpaceDrafts();
+};
+
+const handleAddSpaceProfile = () => {
+    mossStore.addSpaceProfile({
+        name: 'Custom Flux / SDXL Space',
+        baseUrl: '',
+        kind: 'gradio_generic',
+        apiName: 'generate',
+    });
+    syncSpaceDrafts();
+};
+
+const handleDeleteSpaceProfile = () => {
+    if (mossStore.profiles.length <= 1 || mossStore.selectedProfileId === 'moss-default') return;
+    mossStore.deleteSpaceProfile(mossStore.selectedProfileId);
+    syncSpaceDrafts();
+    toast.add({ severity: 'info', summary: 'Deleted', detail: 'HF Space profile removed.', life: 2000 });
+};
+
+const handleSaveSpaceProfile = () => {
+    mossStore.updateActiveProfile({
+        name: spaceNameDraft.value,
+        baseUrl: spaceUrlDraft.value,
+        kind: spaceKindDraft.value,
+        apiName: spaceApiNameDraft.value,
+    });
+    syncSpaceDrafts();
+    toast.add({ severity: 'success', summary: 'Saved', detail: 'HF Space profile updated.', life: 2000 });
 };
 
 const handleResetMossUrl = () => {
     spaceUrlDraft.value = MOSS_DEFAULT_BASE_URL;
-    mossStore.setSpaceBaseUrl(MOSS_DEFAULT_BASE_URL);
+    mossStore.updateActiveProfile({ baseUrl: MOSS_DEFAULT_BASE_URL });
+};
+
+const handleInspectSpaceApi = async () => {
+    mossStore.updateActiveProfile({
+        name: spaceNameDraft.value,
+        baseUrl: spaceUrlDraft.value,
+        kind: spaceKindDraft.value,
+        apiName: spaceApiNameDraft.value,
+    });
+    try {
+        const endpoints = await mossStore.inspectSpaceApi(spaceUrlDraft.value);
+        syncSpaceDrafts();
+        toast.add({
+            severity: endpoints.length > 0 ? 'success' : 'warn',
+            summary: 'Space API Inspected',
+            detail:
+                endpoints.length > 0
+                    ? `Found ${endpoints.length} endpoint(s): ${endpoints.map((ep) => ep.apiName).join(', ')}`
+                    : 'Connected, but no named Gradio endpoints were listed.',
+            life: 3500,
+        });
+    } catch (e) {
+        toast.add({
+            severity: 'error',
+            summary: 'Inspect Failed',
+            detail: e instanceof Error ? e.message : String(e),
+            life: 3500,
+        });
+    }
+};
+
+const handleSaveColabPath = () => {
+    modelsStore.setColabRepoPath(colabRepoDraft.value);
+    colabRepoDraft.value = modelsStore.colabRepoPath;
+    toast.add({ severity: 'success', summary: 'Saved', detail: 'ColabImageAPI folder saved.', life: 2000 });
+};
+
+const handleCheckAllColabHealth = async () => {
+    await modelsStore.checkAllColabHealth();
+};
+
+const handleLaunchColab = async (scriptName: string) => {
+    modelsStore.setColabRepoPath(colabRepoDraft.value);
+    try {
+        const msg = await modelsStore.launchColabScript(scriptName);
+        toast.add({ severity: 'success', summary: 'Launched', detail: msg, life: 3000 });
+    } catch (e) {
+        toast.add({
+            severity: 'error',
+            summary: 'Launch Failed',
+            detail: e instanceof Error ? e.message : String(e),
+            life: 3500,
+        });
+    }
+};
+
+const getColabHealthTag = (url: string) => {
+    const origin = getColabOrigin(url);
+    if (!origin) return null;
+    return modelsStore.colabHealth[origin] || 'unknown';
 };
 
 const handleSaveMossToken = async () => {
@@ -410,6 +583,10 @@ const restoreColabModels = () => {
                         <template #body="{ data }">
                             <div class="endpoint-cell">
                                 <Tag :value="data.method" severity="info" class="mini-tag" />
+                                <Tag v-if="isColabLocalUrl(data.url)"
+                                    :value="getColabHealthTag(data.url) || 'local'"
+                                    :severity="getColabHealthTag(data.url) === 'online' ? 'success' : 'secondary'"
+                                    class="mini-tag" />
                                 <span class="url-text" :title="data.url">{{ data.url }}</span>
                             </div>
                         </template>
@@ -446,28 +623,75 @@ const restoreColabModels = () => {
                     <i class="pi pi-server"></i>
                     <p>No custom models yet. Create one or restore the ColabImageAPI presets.</p>
                 </div>
+
+                <!-- Option C: Local ColabImageAPI Companion Bar -->
+                <div class="colab-companion-box mt-3">
+                    <div class="label-with-tools">
+                        <strong>Local ColabImageAPI Companion (:2504 / :2505 / :2506)</strong>
+                        <Button label="Check Health" icon="pi pi-heart" size="small" severity="secondary" outlined
+                            @click="handleCheckAllColabHealth" />
+                    </div>
+                    <p class="hint" style="margin: 0.3rem 0 0.5rem;">
+                        Requires local Python servers from <code>github.com/manh9011/ColabImageAPI</code> running on your PC or GPU VM tunnel.
+                    </p>
+                    <div class="moss-inline-row mb-2">
+                        <InputText v-model="colabRepoDraft" class="flex-1 mono-input"
+                            placeholder="Local ColabImageAPI folder, e.g. E:\Tools\ColabImageAPI" />
+                        <Button label="Save Folder" size="small" severity="secondary" @click="handleSaveColabPath" />
+                    </div>
+                    <div class="moss-footer-actions">
+                        <Button label="Start Z-Image (:2504)" icon="pi pi-play" size="small" severity="secondary"
+                            outlined @click="handleLaunchColab('run_zimage_colab_api.bat')" />
+                        <Tag :value="`2504: ${getColabHealthTag('http://127.0.0.1:2504')}`"
+                            :severity="getColabHealthTag('http://127.0.0.1:2504') === 'online' ? 'success' : 'secondary'" />
+                        <Button label="Start Qwen (:2505)" icon="pi pi-play" size="small" severity="secondary"
+                            outlined @click="handleLaunchColab('run_qwen_colab_api.bat')" />
+                        <Tag :value="`2505: ${getColabHealthTag('http://127.0.0.1:2505')}`"
+                            :severity="getColabHealthTag('http://127.0.0.1:2505') === 'online' ? 'success' : 'secondary'" />
+                        <Button label="Start MiniMax (:2506)" icon="pi pi-play" size="small" severity="secondary"
+                            outlined @click="handleLaunchColab('run_minimax_h3_colab_api.bat')" />
+                        <Tag :value="`2506: ${getColabHealthTag('http://127.0.0.1:2506')}`"
+                            :severity="getColabHealthTag('http://127.0.0.1:2506') === 'online' ? 'success' : 'secondary'" />
+                    </div>
+                    <small class="hint" v-if="modelsStore.colabStatusDetail" style="display: block; margin-top: 0.4rem;">
+                        {{ modelsStore.colabStatusDetail }}
+                    </small>
+                </div>
             </TabPanel>
 
             <!-- Tab 2: Built-in Models -->
             <TabPanel value="builtin" header="Built-in Models">
                 <p class="builtin-intro">
-                    Enable or disable the 3 built-in models displayed in the model selector.
+                    Enable or disable the 3 Community Proxy built-in models. Deprecated or SFW-filtered models are marked below.
                 </p>
 
                 <DataTable :value="builtInModels" size="small">
-                    <Column header="Active" style="width: 5rem;">
+                    <Column header="Active" style="width: 4.5rem;">
                         <template #body="{ data }">
                             <ToggleSwitch :modelValue="data.enabled"
                                 @update:modelValue="(val: boolean) => toggleBuiltInModel(data.id, val)" />
                         </template>
                     </Column>
-                    <Column field="name" header="Model Name" />
-                    <Column header="ID">
+                    <Column header="Model Name" style="min-width: 12rem;">
+                        <template #body="{ data }">
+                            <div class="endpoint-cell">
+                                <span>{{ data.name }}</span>
+                                <Tag v-if="data.deprecated" value="DEPRECATED" severity="danger" class="mini-tag" />
+                                <Tag v-else-if="data.sfwOnly" value="SFW Only" severity="warn" class="mini-tag" />
+                            </div>
+                        </template>
+                    </Column>
+                    <Column header="ID" style="width: 6rem;">
                         <template #body="{ data }">
                             <code>{{ data.id }}</code>
                         </template>
                     </Column>
-                    <Column header="Status" style="width: 8rem;">
+                    <Column header="Notes" style="min-width: 14rem;">
+                        <template #body="{ data }">
+                            <span class="hint">{{ data.note || 'Working via Community Proxy.' }}</span>
+                        </template>
+                    </Column>
+                    <Column header="Status" style="width: 6.5rem;">
                         <template #body="{ data }">
                             <Tag :value="data.enabled ? 'Enabled' : 'Disabled'"
                                 :severity="data.enabled ? 'success' : 'secondary'" />
@@ -476,30 +700,137 @@ const restoreColabModels = () => {
                 </DataTable>
             </TabPanel>
 
-            <!-- Tab 3: HF MOSS Space -->
-            <TabPanel value="moss" header="HF MOSS Space">
+            <!-- Tab 3: Pollinations Direct -->
+            <TabPanel value="pollinations" header="Pollinations Direct">
                 <div class="moss-settings">
                     <p class="builtin-intro">
-                        Connects directly to your private Hugging Face Gradio Space
-                        (<code>OpenMOSS-Team/MOSS-Image-SFT</code>). Tokens are stored in Windows Credential Manager
-                        (or local fallback credential file if unavailable) and are never written to
-                        <code>localStorage</code>, logs, exported images, or other providers.
+                        Connect directly to <code>gen.pollinations.ai</code> using your personal API key from
+                        <code>enter.pollinations.ai</code>. Keys are stored in Windows Credential Manager (never in
+                        <code>localStorage</code>) and unlock <code>flux</code>, <code>flux.2-klein-4b</code>,
+                        <code>z-image-turbo</code>, negative prompts, and <code>safe=false</code>.
                     </p>
+
+                    <div class="form-field">
+                        <div class="label-with-tools">
+                            <label>Pollinations API Key</label>
+                            <Tag :value="pollinationsTokenSourceLabel"
+                                :severity="pollinationsStore.tokenStatus.configured ? 'success' : 'warn'" />
+                        </div>
+                        <div class="moss-inline-row">
+                            <InputText v-model="pollinationsTokenInput" type="password" autocomplete="off"
+                                class="flex-1 mono-input" placeholder="Paste API key from enter.pollinations.ai" />
+                            <Button label="Save Key" icon="pi pi-key" size="small" @click="handleSavePollinationsToken" />
+                            <Button label="Clear" icon="pi pi-trash" size="small" severity="danger" outlined
+                                :disabled="!pollinationsStore.tokenStatus.configured"
+                                @click="handleClearPollinationsToken" />
+                        </div>
+                        <small class="hint">
+                            Env variable <code>POLLINATIONS_API_KEY</code> is also read in Rust when no saved credential is present.
+                        </small>
+                    </div>
+
+                    <div class="form-grid-2">
+                        <div class="form-field">
+                            <div class="label-with-tools">
+                                <label>Active Pollinations Model</label>
+                                <Button label="Refresh Models" icon="pi pi-refresh" size="small" severity="secondary"
+                                    text :loading="pollinationsStore.isRefreshingModels"
+                                    @click="handleRefreshPollinationsModels" />
+                            </div>
+                            <Select v-model="pollinationsStore.modelId" :options="pollinationsStore.availableModels"
+                                optionLabel="name" optionValue="id" fluid />
+                        </div>
+                        <div class="form-field">
+                            <label>Custom Model ID Override (optional)</label>
+                            <InputText v-model="pollinationsStore.customModelId" class="mono-input"
+                                placeholder="e.g. gptimage or seedream" fluid />
+                            <small class="hint">Leave empty to use the dropdown selection above.</small>
+                        </div>
+                    </div>
+
+                    <div class="moss-footer-actions">
+                        <div class="moss-inline-row">
+                            <ToggleSwitch v-model="pollinationsStore.safeMode" />
+                            <span class="hint">Strict Safe Filter (<code>safe={{ pollinationsStore.safeMode }}</code>)</span>
+                        </div>
+                        <div class="moss-inline-row">
+                            <ToggleSwitch v-model="pollinationsStore.nologo" />
+                            <span class="hint">No Logo</span>
+                        </div>
+                        <div class="moss-inline-row">
+                            <ToggleSwitch v-model="pollinationsStore.enhance" />
+                            <span class="hint">Prompt Enhance</span>
+                        </div>
+                    </div>
+                </div>
+            </TabPanel>
+
+            <!-- Tab 4: HF Spaces -->
+            <TabPanel value="moss" header="HF Spaces">
+                <div class="moss-settings">
+                    <p class="builtin-intro">
+                        Connect to your private <code>MOSS-Image-SFT</code> Space or any custom Hugging Face Gradio
+                        Flux / SDXL ZeroGPU Space using your shared Hugging Face token. See
+                        <code>docs/HF_FLUX_SPACE_TEMPLATE.md</code> to deploy your own open Flux Space.
+                    </p>
+
+                    <div class="form-field">
+                        <label>Space Profile</label>
+                        <div class="moss-inline-row">
+                            <Select :modelValue="mossStore.selectedProfileId"
+                                @update:modelValue="handleSelectSpaceProfile" :options="mossStore.profiles"
+                                optionLabel="name" optionValue="id" class="flex-1" />
+                            <Button label="New Space" icon="pi pi-plus" size="small" severity="secondary"
+                                @click="handleAddSpaceProfile" />
+                            <Button icon="pi pi-trash" size="small" severity="danger" outlined
+                                :disabled="mossStore.selectedProfileId === 'moss-default' || mossStore.profiles.length <= 1"
+                                @click="handleDeleteSpaceProfile" v-tooltip.top="'Delete Profile'" />
+                        </div>
+                    </div>
+
+                    <div class="form-grid-2">
+                        <div class="form-field">
+                            <label>Profile Name</label>
+                            <InputText v-model="spaceNameDraft" placeholder="e.g. My ZeroGPU Flux Space" fluid />
+                        </div>
+                        <div class="form-field">
+                            <label>Gradio Protocol</label>
+                            <SelectButton v-model="spaceKindDraft" :options="spaceKindOptions" optionLabel="label"
+                                optionValue="value" fluid />
+                        </div>
+                    </div>
 
                     <div class="form-field">
                         <label>Space Base URL</label>
                         <div class="moss-inline-row">
                             <InputText v-model="spaceUrlDraft" class="flex-1 mono-input"
-                                placeholder="https://zephyr0-moss-image-heretic-zerogpu.hf.space" />
-                            <Button label="Save URL" size="small" severity="secondary" @click="handleSaveMossUrl" />
-                            <Button label="Default" size="small" severity="secondary" text
-                                @click="handleResetMossUrl" />
+                                placeholder="https://username-my-flux-space.hf.space" />
+                            <Button label="Probe API" icon="pi pi-search" size="small" severity="secondary"
+                                :loading="mossStore.isInspecting" @click="handleInspectSpaceApi" />
+                            <Button label="Save Profile" size="small" @click="handleSaveSpaceProfile" />
+                            <Button v-if="mossStore.selectedProfileId === 'moss-default'" label="Default" size="small"
+                                severity="secondary" text @click="handleResetMossUrl" />
                         </div>
+                    </div>
+
+                    <div class="form-field" v-if="spaceKindDraft === 'gradio_generic'">
+                        <label>Gradio Endpoint Name (<code>gradio_api/call/&lt;name&gt;</code>)</label>
+                        <div class="moss-inline-row">
+                            <InputText v-model="spaceApiNameDraft" class="flex-1 mono-input" placeholder="generate or infer" />
+                            <Select v-if="mossStore.activeProfile.discoveredEndpoints?.length"
+                                :modelValue="spaceApiNameDraft"
+                                @update:modelValue="(v: string) => { spaceApiNameDraft = v.replace(/^\/+/, ''); }"
+                                :options="mossStore.activeProfile.discoveredEndpoints" optionLabel="apiName"
+                                optionValue="apiName" placeholder="Discovered endpoints" style="min-width: 12rem;" />
+                        </div>
+                        <small class="hint" v-if="mossStore.activeProfile.discoveredEndpoints?.length">
+                            Mapped inputs for <code>{{ spaceApiNameDraft }}</code> from <code>/gradio_api/info</code>.
+                        </small>
                     </div>
 
                     <div class="form-field">
                         <div class="label-with-tools">
-                            <label>Hugging Face Token</label>
+                            <label>Shared Hugging Face Token</label>
                             <Tag :value="tokenSourceLabel"
                                 :severity="mossStore.tokenStatus.configured ? 'success' : 'warn'" />
                         </div>
@@ -825,5 +1156,12 @@ const restoreColabModels = () => {
     align-items: center;
     gap: 0.75rem;
     flex-wrap: wrap;
+}
+
+.colab-companion-box {
+    padding: 0.75rem 0.9rem;
+    border-radius: 8px;
+    background: var(--p-surface-800);
+    border: 1px solid var(--p-surface-700);
 }
 </style>

@@ -626,8 +626,20 @@ async function generateWithCustomModel(
         return base64ToBlob(res.bodyBase64, mime);
     }
 
-    // Parse JSON response
-    const text = res.bodyText ?? '';
+    // Parse JSON response (decode bodyBase64 as UTF-8 if bodyText was omitted for >512 KB responses)
+    let text = res.bodyText ?? '';
+    if (!text && res.bodyBase64) {
+        try {
+            const binary = atob(res.bodyBase64.replace(/\s+/g, ''));
+            const bytes = new Uint8Array(binary.length);
+            for (let i = 0; i < binary.length; i += 1) {
+                bytes[i] = binary.charCodeAt(i);
+            }
+            text = new TextDecoder().decode(bytes);
+        } catch {
+            text = '';
+        }
+    }
     let parsed: unknown;
     try {
         parsed = JSON.parse(text);

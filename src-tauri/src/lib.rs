@@ -11,6 +11,8 @@ use tauri::{AppHandle, Emitter, Manager};
 
 mod moss;
 mod png_meta;
+mod pollinations;
+mod secrets;
 
 fn default_preserve_metadata() -> bool {
     true
@@ -357,8 +359,17 @@ struct CustomHttpResponse {
 /// Execute an HTTP request from Rust so local/external APIs without CORS headers work in WebView.
 #[tauri::command]
 async fn custom_http_request(request: CustomHttpRequest) -> Result<CustomHttpResponse, String> {
-    let client = tauri_plugin_http::reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(1800))
+    let is_loopback = url::Url::parse(&request.url)
+        .ok()
+        .and_then(|u| u.host_str().map(|h| h.eq_ignore_ascii_case("localhost") || h == "127.0.0.1" || h == "::1"))
+        .unwrap_or(false);
+
+    let mut builder = tauri_plugin_http::reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(1800));
+    if is_loopback {
+        builder = builder.no_proxy();
+    }
+    let client = builder
         .build()
         .map_err(|e| format!("Failed to create HTTP client: {e}"))?;
 
@@ -446,6 +457,50 @@ async fn read_local_file_base64(path: String) -> Result<String, String> {
     Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
 }
 
+#[tauri::command]
+async fn launch_colab_server(repo_path: String, script_name: String) -> Result<String, String> {
+    let allowed = [
+        "run_zimage_colab_api.bat",
+        "run_qwen_colab_api.bat",
+        "run_minimax_h3_colab_api.bat",
+    ];
+    let trimmed_script = script_name.trim();
+    if !allowed.contains(&trimmed_script) {
+        return Err(format!("Unsupported Colab launch script: {trimmed_script}"));
+    }
+
+    let dir = Path::new(repo_path.trim());
+    if !dir.is_dir() {
+        return Err(format!("ColabImageAPI folder not found: '{}'", dir.display()));
+    }
+    let script_path = dir.join(trimmed_script);
+    if !script_path.is_file() {
+        return Err(format!(
+            "Launch script '{}' not found in '{}'.",
+            trimmed_script,
+            dir.display()
+        ));
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        Command::new("cmd")
+            .arg("/C")
+            .arg("start")
+            .arg("")
+            .arg(&script_path)
+            .current_dir(dir)
+            .spawn()
+            .map_err(|e| format!("Failed to start '{}': {e}", script_path.display()))?;
+        return Ok(format!("Launched {trimmed_script} in a new terminal window."));
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        Err("Colab .bat launcher is supported on Windows only.".to_string())
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -459,12 +514,19 @@ pub fn run() {
             get_realesrgan_gpus,
             custom_http_request,
             read_local_file_base64,
+            launch_colab_server,
             moss::moss_token_status,
             moss::moss_set_token,
             moss::moss_clear_token,
             moss::moss_cancel,
             moss::moss_ping,
+            moss::moss_inspect_space,
             moss::moss_generate,
+            pollinations::pollinations_token_status,
+            pollinations::pollinations_set_token,
+            pollinations::pollinations_clear_token,
+            pollinations::pollinations_list_models,
+            pollinations::pollinations_generate,
             png_meta::embed_png_metadata,
             png_meta::read_png_metadata_base64,
             png_meta::read_image_metadata_file

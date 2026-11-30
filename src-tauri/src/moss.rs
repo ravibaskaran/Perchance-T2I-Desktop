@@ -1,61 +1,32 @@
+use crate::secrets::{
+    clear_token, get_token_status, resolve_token, set_token, CredentialSpec, SecretToken, TokenStatus,
+};
 use base64::Engine;
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fmt;
-use std::fs;
-use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, State};
 use tokio::sync::watch;
 use url::Url;
-use zeroize::Zeroize;
 
 pub const DEFAULT_BASE_URL: &str = "https://zephyr0-moss-image-heretic-zerogpu.hf.space";
 pub const CALL_PATH: &str = "gradio_api/call/generate";
 pub const DOWNLOAD_CAP: usize = 16 * 1024 * 1024;
 pub const SSE_LINE_CAP: usize = 1024 * 1024;
-pub const KEYRING_SERVICE: &str = "perchance-t2i-desktop.hf-moss";
-pub const KEYRING_USER: &str = "hf_token";
 
-/// Secret wrapper that redacts Debug output and zeroizes memory on drop.
-#[derive(Clone)]
-pub struct SecretToken(String);
-
-impl SecretToken {
-    pub fn new(raw: String) -> Self {
-        Self(raw.trim().to_string())
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-
-    pub fn expose(&self) -> &str {
-        &self.0
-    }
-}
-
-impl fmt::Debug for SecretToken {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("SecretToken(<redacted>)")
-    }
-}
-
-impl Drop for SecretToken {
-    fn drop(&mut self) {
-        self.0.zeroize();
-    }
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TokenStatus {
-    pub configured: bool,
-    pub source: String,
-    pub keyring_available: bool,
-}
+pub const HF_SPEC: CredentialSpec = CredentialSpec {
+    service: "perchance-t2i-desktop.hf-moss",
+    user: "hf_token",
+    fallback_filename: "moss_credentials.json",
+    json_field: "hf_token",
+    env_vars: &[
+        ("HF_TOKEN", "env_hf_token"),
+        ("MOSS_HF_TOKEN", "env_moss_hf_token"),
+    ],
+};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -75,6 +46,8 @@ pub struct MossProgressEvent {
 pub struct MossGenerateRequest {
     pub request_id: String,
     pub base_url: Option<String>,
+    pub api_path: Option<String>,
+    pub data_override: Option<Vec<Value>>,
     pub prompt: String,
     pub negative: String,
     pub mode: String,
@@ -211,133 +184,19 @@ impl fmt::Display for MossError {
     }
 }
 
-fn fallback_token_file(app: &AppHandle) -> Result<PathBuf, String> {
-    let dir = app
-        .path()
-        .app_local_data_dir()
-        .map_err(|e| format!("Failed to resolve local data dir: {e}"))?;
-    Ok(dir.join("moss_credentials.json"))
-}
-
-fn read_fallback_token(path: &Path) -> Option<SecretToken> {
-    let raw = fs::read_to_string(path).ok()?;
-    let val: Value = serde_json::from_str(&raw).ok()?;
-    let token = val.get("hf_token")?.as_str()?.trim().to_string();
-    if token.is_empty() {
-        None
-    } else {
-        Some(SecretToken::new(token))
-    }
-}
-
-fn write_fallback_token(path: &Path, token: &SecretToken) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("Failed to create credential dir: {e}"))?;
-    }
-    let tmp = path.with_extension("json.tmp");
-    let body = serde_json::json!({ "hf_token": token.expose() }).to_string();
-    fs::write(&tmp, body).map_err(|e| format!("Failed to write temp credential file: {e}"))?;
-    fs::rename(&tmp, path).map_err(|e| format!("Failed to commit credential file: {e}"))?;
-    Ok(())
-}
-
-fn remove_fallback_token(path: &Path) {
-    if path.exists() {
-        let _ = fs::remove_file(path);
-    }
-}
-
-fn keyring_entry() -> Result<keyring::Entry, String> {
-    keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER)
-        .map_err(|e| format!("Credential Manager unavailable: {e}"))
-}
-
-pub fn resolve_token(app: &AppHandle) -> Option<(SecretToken, &'static str)> {
-    if let Ok(entry) = keyring_entry() {
-        if let Ok(pw) = entry.get_password() {
-            let tok = SecretToken::new(pw);
-            if !tok.is_empty() {
-                return Some((tok, "credential_manager"));
-            }
-        }
-    }
-
-    if let Ok(path) = fallback_token_file(app) {
-        if let Some(tok) = read_fallback_token(&path) {
-            return Some((tok, "config_file"));
-        }
-    }
-
-    if let Ok(val) = std::env::var("HF_TOKEN") {
-        let tok = SecretToken::new(val);
-        if !tok.is_empty() {
-            return Some((tok, "env_hf_token"));
-        }
-    }
-
-    if let Ok(val) = std::env::var("MOSS_HF_TOKEN") {
-        let tok = SecretToken::new(val);
-        if !tok.is_empty() {
-            return Some((tok, "env_moss_hf_token"));
-        }
-    }
-
-    None
-}
-
 #[tauri::command]
 pub fn moss_token_status(app: AppHandle) -> TokenStatus {
-    let keyring_ok = keyring_entry().is_ok();
-    match resolve_token(&app) {
-        Some((_, source)) => TokenStatus {
-            configured: true,
-            source: source.to_string(),
-            keyring_available: keyring_ok,
-        },
-        None => TokenStatus {
-            configured: false,
-            source: "none".to_string(),
-            keyring_available: keyring_ok,
-        },
-    }
+    get_token_status(&app, &HF_SPEC)
 }
 
 #[tauri::command]
 pub fn moss_set_token(app: AppHandle, token: String) -> Result<TokenStatus, String> {
-    let secret = SecretToken::new(token);
-    if secret.is_empty() {
-        return Err("Token cannot be empty.".to_string());
-    }
-
-    let fallback_path = fallback_token_file(&app)?;
-    if let Ok(entry) = keyring_entry() {
-        if entry.set_password(secret.expose()).is_ok() {
-            remove_fallback_token(&fallback_path);
-            return Ok(TokenStatus {
-                configured: true,
-                source: "credential_manager".to_string(),
-                keyring_available: true,
-            });
-        }
-    }
-
-    write_fallback_token(&fallback_path, &secret)?;
-    Ok(TokenStatus {
-        configured: true,
-        source: "config_file".to_string(),
-        keyring_available: false,
-    })
+    set_token(&app, &HF_SPEC, token)
 }
 
 #[tauri::command]
 pub fn moss_clear_token(app: AppHandle) -> Result<TokenStatus, String> {
-    if let Ok(entry) = keyring_entry() {
-        let _ = entry.delete_credential();
-    }
-    if let Ok(fallback_path) = fallback_token_file(&app) {
-        remove_fallback_token(&fallback_path);
-    }
-    Ok(moss_token_status(app))
+    Ok(clear_token(&app, &HF_SPEC))
 }
 
 #[tauri::command]
@@ -542,45 +401,65 @@ pub fn parse_complete_payload(base: &Url, val: &Value) -> Result<Vec<(Url, i64)>
             "Gradio complete payload is not a JSON array.",
         )
     })?;
-    if arr.len() < 2 {
+    if arr.is_empty() {
         return Err(MossError::new(
             MossErrorKind::Malformed,
             None,
-            "Gradio complete payload missing gallery or seeds array.",
+            "Gradio complete payload is empty.",
         ));
     }
+
+    // Standard single-image Gradio output: [image_obj] or [image_obj, seed_number]
+    if arr[0].is_object() {
+        let url = resolve_gallery_url(base, &arr[0])?;
+        let seed = arr.get(1).and_then(|v| v.as_i64()).unwrap_or(-1);
+        return Ok(vec![(url, seed)]);
+    }
+
     let gallery = arr[0].as_array().ok_or_else(|| {
         MossError::new(
             MossErrorKind::Malformed,
             None,
-            "Gradio complete gallery field is not an array.",
-        )
-    })?;
-    let seeds = arr[1].as_array().ok_or_else(|| {
-        MossError::new(
-            MossErrorKind::Malformed,
-            None,
-            "Gradio complete seeds field is not an array.",
+            "Gradio complete gallery field is not an array or image object.",
         )
     })?;
 
-    if gallery.len() != seeds.len() {
-        return Err(MossError::new(
-            MossErrorKind::Malformed,
-            None,
-            format!(
-                "Server returned {} images for {} seeds.",
-                gallery.len(),
-                seeds.len()
-            ),
-        ));
+    if let Some(second) = arr.get(1) {
+        if let Some(seeds) = second.as_array() {
+            if gallery.len() != seeds.len() {
+                return Err(MossError::new(
+                    MossErrorKind::Malformed,
+                    None,
+                    format!(
+                        "Server returned {} images for {} seeds.",
+                        gallery.len(),
+                        seeds.len()
+                    ),
+                ));
+            }
+            let mut out = Vec::with_capacity(gallery.len());
+            for (item, seed_val) in gallery.iter().zip(seeds.iter()) {
+                let url = resolve_gallery_url(base, item)?;
+                let seed = seed_val.as_i64().unwrap_or(-1);
+                out.push((url, seed));
+            }
+            return Ok(out);
+        }
+
+        if let Some(single_seed) = second.as_i64() {
+            let mut out = Vec::with_capacity(gallery.len());
+            for item in gallery {
+                let url = resolve_gallery_url(base, item)?;
+                out.push((url, single_seed));
+            }
+            return Ok(out);
+        }
     }
 
     let mut out = Vec::with_capacity(gallery.len());
-    for (item, seed_val) in gallery.iter().zip(seeds.iter()) {
+    for item in gallery {
         let url = resolve_gallery_url(base, item)?;
-        let seed = seed_val.as_i64().unwrap_or(-1);
-        out.push((url, seed));
+        out.push((url, -1));
     }
     Ok(out)
 }
@@ -748,6 +627,7 @@ impl MossClient {
 
     pub async fn generate<F>(
         &self,
+        call_path: &str,
         payload: Value,
         mut cancel_rx: watch::Receiver<bool>,
         mut on_progress: F,
@@ -755,10 +635,11 @@ impl MossClient {
     where
         F: FnMut(MossProgressEvent),
     {
+        let normalized_call = call_path.trim().trim_start_matches('/');
         let post_url = Url::parse(&format!(
             "{}/{}",
             self.base.as_str().trim_end_matches('/'),
-            CALL_PATH
+            normalized_call
         ))
         .map_err(|e| MossError::new(MossErrorKind::Config, None, e.to_string()))?;
         check_same_origin(&self.base, &post_url)?;
@@ -891,7 +772,7 @@ impl MossClient {
         let stream_url = Url::parse(&format!(
             "{}/{}/{}",
             self.base.as_str().trim_end_matches('/'),
-            CALL_PATH,
+            normalized_call,
             event_id
         ))
         .map_err(|e| MossError::new(MossErrorKind::Config, None, e.to_string()))?;
@@ -1130,10 +1011,122 @@ impl MossClient {
     }
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GradioParamInfo {
+    pub name: String,
+    pub label: String,
+    pub param_type: String,
+    pub default_value: Value,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GradioEndpointInfo {
+    pub api_name: String,
+    pub parameters: Vec<GradioParamInfo>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MossSpaceInspectResponse {
+    pub ok: bool,
+    pub endpoints: Vec<GradioEndpointInfo>,
+}
+
+fn parse_gradio_info_endpoints(val: &Value) -> Vec<GradioEndpointInfo> {
+    let mut out = Vec::new();
+    let Some(named) = val.get("named_endpoints").and_then(|v| v.as_object()) else {
+        return out;
+    };
+    for (name, ep) in named {
+        let mut params = Vec::new();
+        if let Some(arr) = ep.get("parameters").and_then(|v| v.as_array()) {
+            for p in arr {
+                let param_name = p
+                    .get("parameter_name")
+                    .or_else(|| p.get("label"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("arg")
+                    .to_string();
+                let label = p
+                    .get("label")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(&param_name)
+                    .to_string();
+                let param_type = p
+                    .get("type")
+                    .and_then(|t| t.get("type").or_else(|| Some(t)))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("any")
+                    .to_string();
+                let default_value = p
+                    .get("parameter_default")
+                    .cloned()
+                    .unwrap_or(Value::Null);
+                params.push(GradioParamInfo {
+                    name: param_name,
+                    label,
+                    param_type,
+                    default_value,
+                });
+            }
+        }
+        out.push(GradioEndpointInfo {
+            api_name: name.clone(),
+            parameters: params,
+        });
+    }
+    out.sort_by(|a, b| a.api_name.cmp(&b.api_name));
+    out
+}
+
+#[tauri::command]
+pub async fn moss_inspect_space(
+    app: AppHandle,
+    base_url: Option<String>,
+) -> Result<MossSpaceInspectResponse, String> {
+    let base = normalize_base_url(base_url.as_deref()).map_err(|e| e.to_wire_string())?;
+    let token = resolve_token(&app, &HF_SPEC).map(|(t, _)| t);
+    let client = MossClient::new(
+        base.clone(),
+        token,
+        Duration::from_secs(20),
+        [Duration::from_secs(15), Duration::from_secs(45)],
+    )
+    .map_err(|e| e.to_wire_string())?;
+
+    let info_url = Url::parse(&format!(
+        "{}/gradio_api/info",
+        base.as_str().trim_end_matches('/')
+    ))
+    .map_err(|e| e.to_string())?;
+    check_same_origin(&base, &info_url).map_err(|e| e.to_wire_string())?;
+
+    let resp = client
+        .apply_auth(client.http.get(info_url))
+        .timeout(Duration::from_secs(20))
+        .send()
+        .await
+        .map_err(|e| format!("Failed to inspect Space: {e}"))?;
+
+    let status = resp.status();
+    let text = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(classify_http_status(status.as_u16(), &text, base.as_str()).to_wire_string());
+    }
+    let val: Value = serde_json::from_str(&text)
+        .map_err(|e| format!("Invalid /gradio_api/info JSON: {e}"))?;
+    Ok(MossSpaceInspectResponse {
+        ok: true,
+        endpoints: parse_gradio_info_endpoints(&val),
+    })
+}
+
 #[tauri::command]
 pub async fn moss_ping(app: AppHandle, base_url: Option<String>) -> Result<MossPingResponse, String> {
     let base = normalize_base_url(base_url.as_deref()).map_err(|e| e.to_wire_string())?;
-    let token = resolve_token(&app).map(|(t, _)| t);
+    let token = resolve_token(&app, &HF_SPEC).map(|(t, _)| t);
     let client = MossClient::new(
         base,
         token,
@@ -1152,13 +1145,13 @@ pub async fn moss_generate(
     request: MossGenerateRequest,
 ) -> Result<MossGenerateResponse, String> {
     let base = normalize_base_url(request.base_url.as_deref()).map_err(|e| e.to_wire_string())?;
-    let token = resolve_token(&app)
+    let token = resolve_token(&app, &HF_SPEC)
         .map(|(t, _)| t)
         .ok_or_else(|| {
             MossError::new(
                 MossErrorKind::Auth,
                 None,
-                "Hugging Face token not configured. Add it in HF MOSS Settings.",
+                "Hugging Face token not configured. Add it in HF Spaces Settings.",
             )
             .to_wire_string()
         })?;
@@ -1172,19 +1165,36 @@ pub async fn moss_generate(
     )
     .map_err(|e| e.to_wire_string())?;
 
-    let payload = serde_json::json!({
-        "data": [
-            request.prompt,
-            request.negative,
-            request.mode,
-            request.width,
-            request.height,
-            request.steps,
-            f64::from(request.guidance),
-            request.seed,
-            request.batch
-        ]
-    });
+    let call_path = request
+        .api_path
+        .as_deref()
+        .map(|s| {
+            let trimmed = s.trim().trim_start_matches('/');
+            if trimmed.starts_with("gradio_api/call/") {
+                trimmed.to_string()
+            } else {
+                format!("gradio_api/call/{trimmed}")
+            }
+        })
+        .unwrap_or_else(|| CALL_PATH.to_string());
+
+    let payload = if let Some(data) = request.data_override {
+        serde_json::json!({ "data": data })
+    } else {
+        serde_json::json!({
+            "data": [
+                request.prompt,
+                request.negative,
+                request.mode,
+                request.width,
+                request.height,
+                request.steps,
+                f64::from(request.guidance),
+                request.seed,
+                request.batch
+            ]
+        })
+    };
 
     let cancel_rx = state.register_cancel();
     let started = Instant::now();
@@ -1192,7 +1202,7 @@ pub async fn moss_generate(
     let app_for_events = app.clone();
 
     let result = client
-        .generate(payload, cancel_rx, move |mut ev| {
+        .generate(&call_path, payload, cancel_rx, move |mut ev| {
             ev.request_id = req_id.clone();
             let _ = app_for_events.emit("moss-progress", ev);
         })
@@ -1235,11 +1245,30 @@ mod tests {
     use tokio::net::TcpListener;
 
     #[test]
-    fn secret_token_redacts_debug() {
-        let tok = SecretToken::new("hf_super_secret_value".to_string());
-        let dbg = format!("{tok:?}");
-        assert!(!dbg.contains("hf_super_secret_value"));
-        assert!(dbg.contains("<redacted>"));
+    fn parses_single_image_and_gallery_complete_payloads() {
+        let base = Url::parse("https://example.hf.space").unwrap();
+        let single = serde_json::json!([
+            { "url": "https://example.hf.space/gradio_api/file=/tmp/flux.webp" },
+            777
+        ]);
+        let parsed = parse_complete_payload(&base, &single).unwrap();
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].1, 777);
+
+        let info = serde_json::json!({
+            "named_endpoints": {
+                "/infer": {
+                    "parameters": [
+                        { "parameter_name": "prompt", "label": "Prompt", "type": { "type": "string" }, "parameter_default": "" },
+                        { "parameter_name": "seed", "label": "Seed", "type": { "type": "integer" }, "parameter_default": 0 }
+                    ]
+                }
+            }
+        });
+        let eps = parse_gradio_info_endpoints(&info);
+        assert_eq!(eps.len(), 1);
+        assert_eq!(eps[0].api_name, "/infer");
+        assert_eq!(eps[0].parameters.len(), 2);
     }
 
     #[test]
@@ -1350,7 +1379,7 @@ mod tests {
         let (_tx, rx) = watch::channel(false);
         let mut phases = Vec::new();
         let (items, reached) = client
-            .generate(serde_json::json!({"data": []}), rx, |ev| phases.push(ev.phase))
+            .generate(CALL_PATH, serde_json::json!({"data": []}), rx, |ev| phases.push(ev.phase))
             .await
             .unwrap();
 
@@ -1403,7 +1432,7 @@ mod tests {
         });
 
         let err = client
-            .generate(serde_json::json!({"data": []}), rx, |_| {})
+            .generate(CALL_PATH, serde_json::json!({"data": []}), rx, |_| {})
             .await
             .unwrap_err();
         assert_eq!(err.kind, MossErrorKind::Cancelled);

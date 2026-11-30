@@ -23,6 +23,96 @@ import {
 } from '../utils/mossLogic';
 
 export type MossSpaceStatus = 'ready' | 'sleeping' | 'waking' | 'busy' | 'offline';
+export type HfSpaceProfileKind = 'moss_9arg' | 'gradio_generic';
+
+export interface GradioParamInfo {
+    name: string;
+    label: string;
+    paramType: string;
+    defaultValue: unknown;
+}
+
+export interface GradioEndpointInfo {
+    apiName: string;
+    parameters: GradioParamInfo[];
+}
+
+export interface MossSpaceInspectResponseWire {
+    ok: boolean;
+    endpoints: GradioEndpointInfo[];
+}
+
+export interface HfSpaceProfile {
+    id: string;
+    name: string;
+    baseUrl: string;
+    kind: HfSpaceProfileKind;
+    apiName: string;
+    discoveredEndpoints?: GradioEndpointInfo[];
+}
+
+export function createDefaultMossProfile(baseUrl = MOSS_DEFAULT_BASE_URL): HfSpaceProfile {
+    return {
+        id: 'moss-default',
+        name: 'MOSS-Image-SFT (Default)',
+        baseUrl: baseUrl.trim().replace(/\/+$/, '') || MOSS_DEFAULT_BASE_URL,
+        kind: 'moss_9arg',
+        apiName: 'generate',
+        discoveredEndpoints: [],
+    };
+}
+
+export interface GenericGradioInput {
+    prompt: string;
+    negative: string;
+    seed: number;
+    width: number;
+    height: number;
+    guidance: number;
+    steps: number;
+}
+
+/**
+ * Maps standard image generation parameters onto a discovered Gradio endpoint's
+ * ordered `parameters` list, falling back to our 8-arg ZeroGPU Space signature
+ * when `/gradio_api/info` has not been probed yet.
+ */
+export function mapGenericGradioArgs(
+    parameters: GradioParamInfo[] | undefined,
+    input: GenericGradioInput,
+    fallbackRandomSeed?: number
+): unknown[] {
+    const randomize = input.seed < 0;
+    const resolvedSeed = randomize
+        ? (fallbackRandomSeed ?? Math.floor(Math.random() * 2147483647))
+        : Math.trunc(input.seed);
+
+    if (!parameters || parameters.length === 0) {
+        return [
+            input.prompt,
+            input.negative,
+            resolvedSeed,
+            randomize,
+            input.width,
+            input.height,
+            input.guidance,
+            input.steps,
+        ];
+    }
+
+    return parameters.map((param) => {
+        const key = `${param.name} ${param.label}`.toLowerCase();
+        if (key.includes('negative')) return input.negative;
+        if (key.includes('prompt')) return input.prompt;
+        if (key.includes('randomize')) return randomize;
+        if (key.includes('seed')) return resolvedSeed;
+        if (key.includes('width')) return input.width;
+        if (key.includes('height')) return input.height;
+        if (key.includes('guidance') || key.includes('cfg')) return input.guidance;
+        if (key.includes('step')) return input.steps;
+        return param.defaultValue ?? null;
+    });
+}
 
 export interface MossTokenStatus {
     configured: boolean;
@@ -56,6 +146,8 @@ export interface MossGenerateResponseWire {
 
 interface MossPersistedState {
     spaceBaseUrl: string;
+    profiles: HfSpaceProfile[];
+    selectedProfileId: string;
     mode: MossMode;
     steps: number;
     cfg: number;
@@ -75,11 +167,14 @@ interface MossPersistedState {
     progressMessage: string;
     tokenStatus: MossTokenStatus;
     isPinging: boolean;
+    isInspecting: boolean;
 }
 
 export const useMossStore = defineStore('moss', {
     state: (): MossPersistedState => ({
         spaceBaseUrl: MOSS_DEFAULT_BASE_URL,
+        profiles: [createDefaultMossProfile()],
+        selectedProfileId: 'moss-default',
         mode: 'fast_6step',
         steps: 6,
         cfg: 1.0,
@@ -98,14 +193,39 @@ export const useMossStore = defineStore('moss', {
         progressMessage: '',
         tokenStatus: { configured: false, source: 'none', keyringAvailable: false },
         isPinging: false,
+        isInspecting: false,
     }),
 
     getters: {
+        activeProfile(state): HfSpaceProfile {
+            if (!state.profiles || state.profiles.length === 0) {
+                return createDefaultMossProfile(state.spaceBaseUrl);
+            }
+            return (
+                state.profiles.find((p) => p.id === state.selectedProfileId)
+                || state.profiles[0]
+            );
+        },
+
+        isGenericProfile(): boolean {
+            return this.activeProfile.kind === 'gradio_generic';
+        },
+
         reservationSeconds(state): number {
+            if (this.activeProfile.kind === 'gradio_generic') {
+                return Math.max(8, Math.round(state.steps * 0.8 + 8));
+            }
             return computeReservationSeconds(state.mode, state.width, state.height, state.steps, state.batch);
         },
 
         reservationGuard(state) {
+            if (this.activeProfile.kind === 'gradio_generic') {
+                return {
+                    blocked: false,
+                    message: undefined,
+                    estimatedSeconds: Math.max(8, Math.round(state.steps * 0.8 + 8)),
+                };
+            }
             return evaluateReservationGuard(state.mode, state.width, state.height, state.steps, state.batch);
         },
 
@@ -121,9 +241,10 @@ export const useMossStore = defineStore('moss', {
             return isLedgerLow(state.ledger, state.quotaBudgetSeconds);
         },
 
-        endpointHost(state): string {
+        endpointHost(): string {
+            const url = this.activeProfile.baseUrl || this.spaceBaseUrl;
             try {
-                return new URL(state.spaceBaseUrl).host || 'hf.space';
+                return new URL(url).host || 'hf.space';
             } catch {
                 return 'hf.space';
             }
@@ -131,7 +252,19 @@ export const useMossStore = defineStore('moss', {
     },
 
     actions: {
+        ensureProfilesInitialized() {
+            if (!Array.isArray(this.profiles) || this.profiles.length === 0) {
+                this.profiles = [createDefaultMossProfile(this.spaceBaseUrl)];
+                this.selectedProfileId = 'moss-default';
+            }
+            if (!this.profiles.some((p) => p.id === this.selectedProfileId)) {
+                this.selectedProfileId = this.profiles[0].id;
+            }
+            this.spaceBaseUrl = this.activeProfile.baseUrl;
+        },
+
         initRuntimeState() {
+            this.ensureProfilesInitialized();
             this.ledger = resetLedgerIfExpired(this.ledger);
             if (this.lastSuccessMs && (Date.now() - this.lastSuccessMs) / 1000 < MOSS_SLEEP_SECONDS) {
                 this.spaceStatus = 'ready';
@@ -141,6 +274,64 @@ export const useMossStore = defineStore('moss', {
             this.progressMessage = '';
             this.statusDetail = '';
             void this.refreshTokenStatus();
+        },
+
+        selectProfile(id: string) {
+            this.ensureProfilesInitialized();
+            const found = this.profiles.find((p) => p.id === id);
+            if (!found) return;
+            this.selectedProfileId = found.id;
+            this.spaceBaseUrl = found.baseUrl;
+            this.statusDetail = '';
+            if (found.kind === 'gradio_generic') {
+                // Allow wider step/cfg ranges for custom Flux/SDXL Spaces
+                this.batch = 1;
+            }
+        },
+
+        addSpaceProfile(profile: Omit<HfSpaceProfile, 'id'> & { id?: string }): HfSpaceProfile {
+            this.ensureProfilesInitialized();
+            const created: HfSpaceProfile = {
+                id: profile.id || `space-${crypto.randomUUID().slice(0, 8)}`,
+                name: profile.name.trim() || 'Custom HF Space',
+                baseUrl: profile.baseUrl.trim().replace(/\/+$/, ''),
+                kind: profile.kind,
+                apiName: profile.apiName.trim().replace(/^\/+/, '') || 'generate',
+                discoveredEndpoints: profile.discoveredEndpoints || [],
+            };
+            this.profiles.push(created);
+            this.selectedProfileId = created.id;
+            this.spaceBaseUrl = created.baseUrl;
+            return created;
+        },
+
+        updateActiveProfile(patch: Partial<Omit<HfSpaceProfile, 'id'>>) {
+            this.ensureProfilesInitialized();
+            const target = this.profiles.find((p) => p.id === this.selectedProfileId);
+            if (!target) return;
+            if (patch.name !== undefined) target.name = patch.name.trim() || target.name;
+            if (patch.baseUrl !== undefined) {
+                const cleaned = patch.baseUrl.trim().replace(/\/+$/, '') || MOSS_DEFAULT_BASE_URL;
+                target.baseUrl = cleaned;
+                this.spaceBaseUrl = cleaned;
+            }
+            if (patch.kind !== undefined) target.kind = patch.kind;
+            if (patch.apiName !== undefined) {
+                target.apiName = patch.apiName.trim().replace(/^\/+/, '') || 'generate';
+            }
+            if (patch.discoveredEndpoints !== undefined) {
+                target.discoveredEndpoints = patch.discoveredEndpoints;
+            }
+        },
+
+        deleteSpaceProfile(id: string) {
+            this.ensureProfilesInitialized();
+            if (this.profiles.length <= 1) return;
+            this.profiles = this.profiles.filter((p) => p.id !== id);
+            if (!this.profiles.some((p) => p.id === this.selectedProfileId)) {
+                this.selectedProfileId = this.profiles[0].id;
+            }
+            this.spaceBaseUrl = this.activeProfile.baseUrl;
         },
 
         setMode(nextMode: MossMode) {
@@ -162,6 +353,11 @@ export const useMossStore = defineStore('moss', {
         },
 
         setSteps(steps: number) {
+            if (this.isGenericProfile) {
+                const val = Number.isFinite(steps) ? Math.round(steps) : 20;
+                this.steps = Math.min(80, Math.max(1, val));
+                return;
+            }
             const clamped = clampStepsForMode(this.mode, steps);
             this.steps = clamped;
             if (this.mode === 'quality_cfg') {
@@ -170,6 +366,11 @@ export const useMossStore = defineStore('moss', {
         },
 
         setCfg(cfg: number) {
+            if (this.isGenericProfile) {
+                const val = Number.isFinite(cfg) ? Number(cfg.toFixed(1)) : 3.5;
+                this.cfg = Math.min(20, Math.max(0, val));
+                return;
+            }
             const clamped = clampCfgForMode(this.mode, cfg);
             this.cfg = clamped;
             if (this.mode === 'quality_cfg') {
@@ -183,6 +384,10 @@ export const useMossStore = defineStore('moss', {
         },
 
         setBatch(batch: number) {
+            if (this.isGenericProfile) {
+                this.batch = 1;
+                return;
+            }
             const val = Number.isFinite(batch) ? Math.round(batch) : 1;
             this.batch = Math.min(4, Math.max(1, val));
         },
@@ -192,15 +397,21 @@ export const useMossStore = defineStore('moss', {
         },
 
         setSpaceBaseUrl(url: string) {
-            this.spaceBaseUrl = url.trim().replace(/\/+$/, '') || MOSS_DEFAULT_BASE_URL;
+            this.ensureProfilesInitialized();
+            const cleaned = url.trim().replace(/\/+$/, '') || MOSS_DEFAULT_BASE_URL;
+            this.spaceBaseUrl = cleaned;
+            const target = this.profiles.find((p) => p.id === this.selectedProfileId);
+            if (target) {
+                target.baseUrl = cleaned;
+            }
         },
 
         getPreFlightBlockReason(prompt: string): string | null {
             if (!isTauri()) {
-                return 'HF MOSS Space requires the Tauri desktop app (to keep your token secure and stream Gradio SSE).';
+                return 'HF Spaces requires the Tauri desktop app (to keep your token secure and stream Gradio SSE).';
             }
             if (!this.tokenStatus.configured) {
-                return 'Hugging Face token is not configured. Open HF MOSS Settings to add it.';
+                return 'Hugging Face token is not configured. Open HF Spaces Settings to add it.';
             }
             if (!prompt.trim()) {
                 return 'Prompt cannot be empty.';
@@ -253,9 +464,10 @@ export const useMossStore = defineStore('moss', {
                 return { ok: false, detail: 'Desktop runtime required.' };
             }
             this.isPinging = true;
+            const targetUrl = this.activeProfile.baseUrl || this.spaceBaseUrl;
             try {
                 const res = await invoke<{ ok: boolean; status: number; detail: string }>('moss_ping', {
-                    baseUrl: this.spaceBaseUrl,
+                    baseUrl: targetUrl,
                 });
                 this.spaceStatus = 'ready';
                 this.statusDetail = res.detail;
@@ -269,6 +481,41 @@ export const useMossStore = defineStore('moss', {
                 return { ok: false, detail: parsed.message };
             } finally {
                 this.isPinging = false;
+            }
+        },
+
+        async inspectSpaceApi(baseUrlOverride?: string): Promise<GradioEndpointInfo[]> {
+            if (!isTauri()) {
+                throw new Error('Desktop runtime required.');
+            }
+            this.isInspecting = true;
+            const targetUrl = (baseUrlOverride || this.activeProfile.baseUrl || this.spaceBaseUrl).trim();
+            try {
+                const res = await invoke<MossSpaceInspectResponseWire>('moss_inspect_space', {
+                    baseUrl: targetUrl,
+                });
+                const endpoints = res.endpoints || [];
+                const target = this.profiles.find((p) => p.id === this.selectedProfileId);
+                if (target) {
+                    target.discoveredEndpoints = endpoints;
+                    if (
+                        target.kind === 'gradio_generic'
+                        && endpoints.length > 0
+                        && !endpoints.some((ep) => ep.apiName.replace(/^\/+/, '') === target.apiName)
+                    ) {
+                        target.apiName = endpoints[0].apiName.replace(/^\/+/, '') || 'generate';
+                    }
+                }
+                this.statusDetail = endpoints.length
+                    ? `Discovered ${endpoints.length} Gradio endpoint(s).`
+                    : 'No named endpoints found in /gradio_api/info.';
+                return endpoints;
+            } catch (e) {
+                const parsed = parseMossErrorWire(e);
+                this.statusDetail = parsed.message;
+                throw new Error(parsed.message);
+            } finally {
+                this.isInspecting = false;
             }
         },
 
@@ -295,13 +542,34 @@ export const useMossStore = defineStore('moss', {
             batch: number;
         }): Promise<MossGenerateResponseWire> {
             if (!isTauri()) {
-                throw new Error('HF MOSS Space requires the desktop app.');
+                throw new Error('HF Spaces requires the desktop app.');
             }
-
+            this.ensureProfilesInitialized();
+            const profile = this.activeProfile;
             const prevStatus = this.spaceStatus;
             this.spaceStatus = 'busy';
-            this.progressMessage = 'Submitting to HF MOSS Space...';
+            this.progressMessage = `Submitting to ${profile.name}...`;
             this.statusDetail = '';
+
+            let apiPath: string | undefined;
+            let dataOverride: unknown[] | undefined;
+
+            if (profile.kind === 'gradio_generic') {
+                const cleanName = profile.apiName.trim().replace(/^\/+/, '') || 'generate';
+                apiPath = `gradio_api/call/${cleanName}`;
+                const matchedEp = profile.discoveredEndpoints?.find(
+                    (ep) => ep.apiName.replace(/^\/+/, '') === cleanName
+                );
+                dataOverride = mapGenericGradioArgs(matchedEp?.parameters, {
+                    prompt: params.prompt,
+                    negative: params.negative,
+                    seed: params.seed,
+                    width: params.width,
+                    height: params.height,
+                    guidance: params.guidance,
+                    steps: params.steps,
+                });
+            }
 
             let unlisten: UnlistenFn | null = null;
             try {
@@ -318,7 +586,9 @@ export const useMossStore = defineStore('moss', {
                 const res = await invoke<MossGenerateResponseWire>('moss_generate', {
                     request: {
                         requestId: params.requestId,
-                        baseUrl: this.spaceBaseUrl,
+                        baseUrl: profile.baseUrl || this.spaceBaseUrl,
+                        apiPath,
+                        dataOverride,
                         prompt: params.prompt,
                         negative: params.negative,
                         mode: params.mode,
@@ -327,7 +597,7 @@ export const useMossStore = defineStore('moss', {
                         steps: params.steps,
                         guidance: params.guidance,
                         seed: params.seed,
-                        batch: params.batch,
+                        batch: profile.kind === 'gradio_generic' ? 1 : params.batch,
                         coldStartTimeoutSeconds: this.coldStartTimeoutSeconds,
                     },
                 });

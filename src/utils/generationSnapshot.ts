@@ -1,6 +1,6 @@
 import type { GeneratorConfig, GeneratedImage, PromptGroup } from '../stores/generatorStore';
 
-export type ProviderId = 'proxy' | 'moss';
+export type ProviderId = 'proxy' | 'pollinations' | 'moss';
 export type MossMode = 'draft_3step' | 'fast_6step' | 'quality_cfg';
 export type SeedSource = 'client' | 'server' | 'unknown';
 
@@ -87,7 +87,10 @@ export function formatMossModeLabel(mode: MossMode): string {
 
 export function formatProviderLabel(provider: ProviderId | 'unknown', endpointLabel?: string): string {
     if (provider === 'moss') {
-        return endpointLabel ? `HF MOSS Space (${endpointLabel})` : 'HF MOSS Space';
+        return endpointLabel ? `HF Spaces (${endpointLabel})` : 'HF Spaces';
+    }
+    if (provider === 'pollinations') {
+        return endpointLabel ? `Pollinations Direct (${endpointLabel})` : 'Pollinations Direct';
     }
     if (provider === 'proxy') {
         return endpointLabel ? `Community Proxy / Custom (${endpointLabel})` : 'Community Proxy / Custom';
