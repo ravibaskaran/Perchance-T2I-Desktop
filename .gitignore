@@ -26,3 +26,6 @@ dist-ssr
 # Generated files
 **/gen/*
 **/target/*
+
+# Local agent workspace plugins
+.agents/
