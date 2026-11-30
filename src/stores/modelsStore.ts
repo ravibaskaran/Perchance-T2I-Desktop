@@ -278,6 +278,8 @@ interface ModelsState {
     colabStatusDetail: string;
     colabLogs: Record<number, string>;
     colabManagedPorts: number[];
+    colabStartingAll: boolean;
+    colabStartAllCancelled: boolean;
 }
 
 export const useModelsStore = defineStore('models', {
@@ -290,6 +292,8 @@ export const useModelsStore = defineStore('models', {
         colabStatusDetail: '',
         colabLogs: {},
         colabManagedPorts: [],
+        colabStartingAll: false,
+        colabStartAllCancelled: false,
     }),
 
     getters: {
@@ -520,7 +524,13 @@ export const useModelsStore = defineStore('models', {
                 throw new Error('Set your ColabImageAPI folder path first in Manage Providers -> Local Colab.');
             }
             await this.initColabListeners();
-            const res = await invoke<{ port: number; pid: number | null; sharedSession: boolean; message: string }>(
+            const res = await invoke<{
+                port: number;
+                pid: number | null;
+                sharedSession: boolean;
+                alreadyOnline?: boolean;
+                message: string;
+            }>(
                 'colab_start_server',
                 {
                     repoPath: this.colabRepoPath.trim(),
@@ -528,10 +538,62 @@ export const useModelsStore = defineStore('models', {
                     sharedSession: this.colabSharedSession,
                 }
             );
-            this.colabHealth = { ...this.colabHealth, [`http://127.0.0.1:${res.port}`]: 'checking' };
+            this.colabHealth = {
+                ...this.colabHealth,
+                [`http://127.0.0.1:${res.port}`]: res.alreadyOnline ? 'online' : 'checking',
+            };
             this.colabStatusDetail = res.message;
             await this.refreshManagedColabPorts();
             return res.message;
+        },
+
+        async startAllColab(): Promise<string> {
+            if (!isTauri()) {
+                throw new Error('Launching local Colab servers requires the desktop app.');
+            }
+            if (!this.colabRepoPath.trim()) {
+                throw new Error('Set your ColabImageAPI folder path first in Manage Providers -> Local Colab.');
+            }
+            if (this.colabStartingAll) {
+                return 'Colab startup sequence is already running.';
+            }
+
+            await this.initColabListeners();
+            this.colabStartingAll = true;
+            this.colabStartAllCancelled = false;
+
+            const targets = [
+                { port: 2504, script: 'run_zimage_colab_api.bat', label: 'Z-Image-Turbo (:2504)' },
+                { port: 2505, script: 'run_qwen_colab_api.bat', label: 'Qwen-Image-2.1 (:2505)' },
+                { port: 2506, script: 'run_minimax_h3_colab_api.bat', label: 'MiniMax H3 (:2506)' },
+            ];
+
+            try {
+                for (let idx = 0; idx < targets.length; idx++) {
+                    if (this.colabStartAllCancelled) break;
+                    const t = targets[idx];
+                    const origin = `http://127.0.0.1:${t.port}`;
+                    this.colabStatusDetail = `Starting ${idx + 1}/3: ${t.label}...`;
+                    await this.launchColabScript(t.script);
+
+                    // Wait for this port to reach online (staggered bootstrap avoids shared Colab VM races)
+                    for (let poll = 0; poll < 240; poll++) {
+                        if (this.colabStartAllCancelled) break;
+                        if (this.colabHealth[origin] === 'online') break;
+                        const health = await this.checkColabHealth(origin);
+                        if (health.ok) break;
+                        await new Promise((r) => setTimeout(r, 2500));
+                    }
+                }
+                if (this.colabStartAllCancelled) {
+                    return 'Colab startup cancelled.';
+                }
+                const onlineCount = targets.filter((t) => this.colabHealth[`http://127.0.0.1:${t.port}`] === 'online').length;
+                this.colabStatusDetail = `${onlineCount}/3 Colab servers online on shared GPU session.`;
+                return this.colabStatusDetail;
+            } finally {
+                this.colabStartingAll = false;
+            }
         },
 
         async stopColabPort(port: number): Promise<string> {
@@ -548,12 +610,14 @@ export const useModelsStore = defineStore('models', {
 
         async stopAllColab(): Promise<void> {
             if (!isTauri()) return;
+            this.colabStartAllCancelled = true;
+            this.colabStartingAll = false;
             await invoke('colab_stop_all');
             this.colabLogs = {};
             for (const p of [2504, 2505, 2506]) {
                 this.colabHealth = { ...this.colabHealth, [`http://127.0.0.1:${p}`]: 'offline' };
             }
-            this.colabStatusDetail = 'Stopped all managed background Colab servers.';
+            this.colabStatusDetail = 'Stopped all Colab servers and cleared listeners on :2504/:2505/:2506.';
             await this.refreshManagedColabPorts();
         },
 

@@ -4,7 +4,6 @@ import { useGeneratorStore } from '../stores/generatorStore';
 import {
     useModelsStore,
     getColabOrigin,
-    getColabScriptForUrl,
     isColabLocalUrl,
 } from '../stores/modelsStore';
 import { useMossStore } from '../stores/mossStore';
@@ -166,7 +165,6 @@ const mossSeedValue = computed({
 
 const selectedCustomModel = computed(() => modelsStore.getCustomModelById(store.config.model));
 const selectedColabOrigin = computed(() => getColabOrigin(selectedCustomModel.value?.url));
-const selectedColabScript = computed(() => getColabScriptForUrl(selectedCustomModel.value?.url));
 const selectedColabPort = computed(() => {
     const url = selectedCustomModel.value?.url || '';
     if (url.includes(':2504')) return 2504;
@@ -178,6 +176,11 @@ const selectedColabHealth = computed(() => {
     const origin = selectedColabOrigin.value;
     return origin ? (modelsStore.colabHealth[origin] || 'unknown') : 'unknown';
 });
+const anyColabActive = computed(() =>
+    modelsStore.colabStartingAll
+    || modelsStore.colabManagedPorts.length > 0
+    || Object.values(modelsStore.colabHealth).some((s) => s === 'online' || s === 'checking')
+);
 
 const colabStatusSeverity = computed(() => {
     switch (selectedColabHealth.value) {
@@ -193,17 +196,13 @@ const colabStatusSeverity = computed(() => {
 });
 
 const checkSelectedColabHealth = async () => {
-    const url = selectedCustomModel.value?.url;
-    if (!url || !isColabLocalUrl(url)) return;
-    await modelsStore.checkColabHealth(url);
+    await modelsStore.checkAllColabHealth();
 };
 
-const startSelectedColab = async () => {
-    const script = selectedColabScript.value;
-    if (!script) return;
+const startAllColab = async () => {
     try {
-        const msg = await modelsStore.launchColabScript(script);
-        toast.add({ severity: 'success', summary: 'Colab Server Starting', detail: msg, life: 3000 });
+        const msg = await modelsStore.startAllColab();
+        toast.add({ severity: 'success', summary: 'Colab Ready', detail: msg, life: 3500 });
     } catch (e) {
         toast.add({
             severity: 'error',
@@ -214,10 +213,9 @@ const startSelectedColab = async () => {
     }
 };
 
-const stopSelectedColab = async () => {
-    if (!selectedColabPort.value) return;
-    const msg = await modelsStore.stopColabPort(selectedColabPort.value);
-    toast.add({ severity: 'info', summary: 'Stopped', detail: msg, life: 2500 });
+const stopAllColab = async () => {
+    await modelsStore.stopAllColab();
+    toast.add({ severity: 'info', summary: 'Stopped All', detail: 'Stopped all Colab servers.', life: 2500 });
 };
 
 const proxyEndpointHint = computed(() => {
@@ -475,12 +473,10 @@ const formattedPreviewNegative = computed(() => {
                 <div class="flex-1"></div>
                 <Button icon="pi pi-heart" label="Check" size="small" severity="secondary" text
                     :loading="selectedColabHealth === 'checking'" @click="checkSelectedColabHealth" />
-                <Button v-if="selectedColabScript && modelsStore.colabRepoPath && selectedColabHealth !== 'online'"
-                    icon="pi pi-play" label="Start" size="small" severity="secondary" outlined
-                    @click="startSelectedColab" />
-                <Button v-if="selectedColabPort && modelsStore.colabManagedPorts.includes(selectedColabPort)"
-                    icon="pi pi-stop" label="Stop" size="small" severity="danger" text
-                    @click="stopSelectedColab" />
+                <Button v-if="modelsStore.colabRepoPath" icon="pi pi-play" label="Start All" size="small"
+                    severity="secondary" outlined :loading="modelsStore.colabStartingAll" @click="startAllColab" />
+                <Button v-if="anyColabActive" icon="pi pi-stop" label="Stop All" size="small" severity="danger" text
+                    @click="stopAllColab" />
             </div>
             <div v-if="selectedColabPort && modelsStore.colabLogs[selectedColabPort]" class="hint mono-status-line">
                 {{ modelsStore.colabLogs[selectedColabPort] }}

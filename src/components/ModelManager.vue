@@ -223,28 +223,29 @@ const handleImportFreellmCatalog = () => {
 };
 
 const colabServerRows = computed(() => [
-    { port: 2504, name: 'Z-Image-Turbo', script: 'run_zimage_colab_api.bat', url: 'http://127.0.0.1:2504' },
-    { port: 2505, name: 'Qwen-Image-2.1', script: 'run_qwen_colab_api.bat', url: 'http://127.0.0.1:2505' },
-    { port: 2506, name: 'MiniMax H3-Image', script: 'run_minimax_h3_colab_api.bat', url: 'http://127.0.0.1:2506' },
+    { port: 2504, name: 'Z-Image-Turbo', url: 'http://127.0.0.1:2504' },
+    { port: 2505, name: 'Qwen-Image-2.1', url: 'http://127.0.0.1:2505' },
+    { port: 2506, name: 'MiniMax H3-Image', url: 'http://127.0.0.1:2506' },
 ]);
 
-const handleStopColabPort = async (port: number) => {
+const handleStartAllColab = async () => {
+    modelsStore.setColabRepoPath(colabRepoDraft.value);
     try {
-        const msg = await modelsStore.stopColabPort(port);
-        toast.add({ severity: 'info', summary: 'Stopped', detail: msg, life: 2500 });
+        const msg = await modelsStore.startAllColab();
+        toast.add({ severity: 'success', summary: 'Colab Servers Ready', detail: msg, life: 3500 });
     } catch (e) {
         toast.add({
             severity: 'error',
-            summary: 'Stop Failed',
+            summary: 'Start All Failed',
             detail: e instanceof Error ? e.message : String(e),
-            life: 3000,
+            life: 4000,
         });
     }
 };
 
 const handleStopAllColab = async () => {
     await modelsStore.stopAllColab();
-    toast.add({ severity: 'info', summary: 'Stopped All', detail: 'Stopped managed background Colab processes.', life: 2500 });
+    toast.add({ severity: 'info', summary: 'Stopped All', detail: 'Stopped Colab servers on :2504, :2505, and :2506.', life: 2500 });
 };
 
 const handleSavePollinationsToken = async () => {
@@ -375,21 +376,6 @@ const handleSaveColabPath = () => {
 
 const handleCheckAllColabHealth = async () => {
     await modelsStore.checkAllColabHealth();
-};
-
-const handleLaunchColab = async (scriptName: string) => {
-    modelsStore.setColabRepoPath(colabRepoDraft.value);
-    try {
-        const msg = await modelsStore.launchColabScript(scriptName);
-        toast.add({ severity: 'success', summary: 'Launched', detail: msg, life: 3000 });
-    } catch (e) {
-        toast.add({
-            severity: 'error',
-            summary: 'Launch Failed',
-            detail: e instanceof Error ? e.message : String(e),
-            life: 3500,
-        });
-    }
 };
 
 const getColabHealthTag = (url: string) => {
@@ -1015,34 +1001,30 @@ const restoreColabModels = () => {
                     </div>
 
                     <div class="toolbar">
-                        <Button label="Check All Health" icon="pi pi-heart" size="small" severity="secondary" outlined
+                        <Button label="Start All (3 Models)" icon="pi pi-play" size="small"
+                            :loading="modelsStore.colabStartingAll" @click="handleStartAllColab" />
+                        <Button label="Stop All" icon="pi pi-stop" size="small" severity="danger" outlined
+                            @click="handleStopAllColab" />
+                        <Button label="Check Health" icon="pi pi-heart" size="small" severity="secondary" outlined
                             @click="handleCheckAllColabHealth" />
-                        <Button label="Stop All Background" icon="pi pi-stop" size="small" severity="danger" outlined
-                            :disabled="modelsStore.colabManagedPorts.length === 0" @click="handleStopAllColab" />
                     </div>
 
                     <DataTable :value="colabServerRows" size="small">
-                        <Column field="name" header="Model Server" style="min-width: 10rem;" />
-                        <Column header="Port" style="width: 5.5rem;">
+                        <Column field="name" header="Model Server" style="min-width: 11rem;" />
+                        <Column header="Port" style="width: 6rem;">
                             <template #body="{ data }">
                                 <code>:{{ data.port }}</code>
                             </template>
                         </Column>
-                        <Column header="Health" style="width: 7.5rem;">
+                        <Column header="Health" style="width: 8rem;">
                             <template #body="{ data }">
                                 <Tag :value="getColabHealthTag(data.url) || 'unknown'"
                                     :severity="getColabHealthTag(data.url) === 'online' ? 'success' : getColabHealthTag(data.url) === 'checking' ? 'warn' : 'secondary'" />
                             </template>
                         </Column>
-                        <Column header="Background Control" style="min-width: 11rem;">
-                            <template #body="{ data }">
-                                <div class="moss-inline-row">
-                                    <Button label="Start" icon="pi pi-play" size="small" severity="secondary" outlined
-                                        @click="handleLaunchColab(data.script)" />
-                                    <Button label="Stop" icon="pi pi-stop" size="small" severity="danger" text
-                                        :disabled="!modelsStore.colabManagedPorts.includes(data.port)"
-                                        @click="handleStopColabPort(data.port)" />
-                                </div>
+                        <Column header="Session Mode" style="min-width: 9rem;">
+                            <template #body>
+                                <span class="hint">{{ modelsStore.colabSharedSession ? 'Shared VM' : 'Isolated VM' }}</span>
                             </template>
                         </Column>
                     </DataTable>

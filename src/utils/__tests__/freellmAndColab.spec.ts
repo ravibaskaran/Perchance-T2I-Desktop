@@ -171,6 +171,32 @@ describe('FreeLLMAPI, headless shared Colab, and scalable provider UI', () => {
             scriptName: 'run_qwen_colab_api.bat',
             sharedSession: true,
         });
+        expect(modelsStore.colabHealth['http://127.0.0.1:2505']).toBe('checking');
+
+        invokeMock.mockResolvedValueOnce({
+            port: 2505,
+            pid: null,
+            sharedSession: true,
+            alreadyOnline: true,
+            message: 'Colab server on :2505 is already online.',
+        });
+        await modelsStore.launchColabScript('run_qwen_colab_api.bat');
+        expect(modelsStore.colabHealth['http://127.0.0.1:2505']).toBe('online');
+
+        // Verify startAllColab orchestrates all 3 models sequentially
+        invokeMock.mockImplementation(async (cmd: string, args: any) => {
+            if (cmd === 'colab_start_server') {
+                const port = args.scriptName.includes('zimage')
+                    ? 2504
+                    : args.scriptName.includes('qwen')
+                    ? 2505
+                    : 2506;
+                return { port, pid: port, sharedSession: true, alreadyOnline: true, message: 'ok' };
+            }
+            return [];
+        });
+        const summary = await modelsStore.startAllColab();
+        expect(summary).toContain('3/3 Colab servers online');
 
         // Verify cross-port GPU lock prevents overlapping tasks
         let active = 0;

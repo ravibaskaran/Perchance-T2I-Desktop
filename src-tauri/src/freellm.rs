@@ -212,31 +212,53 @@ pub async fn freellm_sync_media_models(
     let cookie_header = extract_cookie_header(login_resp.headers());
     let login_body = login_resp.text().await.unwrap_or_default();
     if !login_status.is_success() {
+        let err_msg = serde_json::from_str::<Value>(&login_body)
+            .ok()
+            .and_then(|v| v.get("error")?.get("message")?.as_str().map(|s| s.to_string()))
+            .unwrap_or_else(|| login_body.chars().take(240).collect::<String>());
         return Err(format!(
-            "Dashboard login failed (HTTP {}): {}. If your instance uses OIDC/SSO only, copy JSON from {}/api/media in your browser and use Import JSON.",
+            "Dashboard login failed (HTTP {}): {}",
             login_status.as_u16(),
-            login_body.chars().take(240).collect::<String>(),
+            err_msg
+        ));
+    }
+
+    // FreeLLMAPI's POST /api/auth/login returns `{ token, email }` in the JSON body
+    // and validates dashboard endpoints via `Authorization: Bearer <token>` (or `Set-Cookie` fallback).
+    let bearer_token = serde_json::from_str::<Value>(&login_body)
+        .ok()
+        .and_then(|v| v.get("token")?.as_str().map(|s| s.to_string()))
+        .filter(|s| !s.is_empty());
+
+    if bearer_token.is_none() && cookie_header.is_none() {
+        return Err(format!(
+            "Login response did not include a dashboard session token or cookie for {}/api/media.",
             base.as_str().trim_end_matches('/')
         ));
     }
 
-    let cookie = cookie_header.ok_or_else(|| {
-        format!(
-            "Login did not return a session cookie. Open {}/api/media in your browser and use Import JSON instead.",
-            base.as_str().trim_end_matches('/')
-        )
-    })?;
-
     let media_url = format!("{}/api/media", base.as_str().trim_end_matches('/'));
-    let media_resp = client
-        .get(&media_url)
-        .header(reqwest::header::COOKIE, cookie)
+    let mut media_req = client.get(&media_url);
+    if let Some(ref tok) = bearer_token {
+        media_req = media_req.bearer_auth(tok);
+    } else if let Some(ref cookie) = cookie_header {
+        media_req = media_req.header(reqwest::header::COOKIE, cookie);
+    }
+
+    let media_resp = media_req
         .send()
         .await
         .map_err(|e| format!("Failed to fetch /api/media: {e}"))?;
 
     let media_status = media_resp.status();
     let media_text = media_resp.text().await.unwrap_or_default();
+
+    // Best-effort cleanup of temporary dashboard session token on server
+    if let Some(ref tok) = bearer_token {
+        let logout_url = format!("{}/api/auth/logout", base.as_str().trim_end_matches('/'));
+        let _ = client.post(&logout_url).bearer_auth(tok).send().await;
+    }
+
     if !media_status.is_success() {
         return Err(format!(
             "FreeLLMAPI /api/media failed (HTTP {}): {}",
@@ -468,17 +490,30 @@ mod tests {
         let addr = listener.local_addr().unwrap();
 
         tokio::spawn(async move {
-            for _ in 0..3 {
+            for _ in 0..4 {
                 let (mut sock, _) = listener.accept().await.unwrap();
                 let mut buf = vec![0u8; 8192];
                 let n = sock.read(&mut buf).await.unwrap();
                 let req = String::from_utf8_lossy(&buf[..n]).to_string();
 
                 if req.starts_with("POST /api/auth/login") {
-                    let resp = "HTTP/1.1 200 OK\r\nSet-Cookie: session=abc123; HttpOnly\r\nContent-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}";
+                    let body = r#"{"token":"dash_tok_123","email":"ravi@example.com"}"#;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    sock.write_all(resp.as_bytes()).await.unwrap();
+                } else if req.starts_with("POST /api/auth/logout") {
+                    let body = r#"{"success":true}"#;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
                     sock.write_all(resp.as_bytes()).await.unwrap();
                 } else if req.starts_with("GET /api/media") {
-                    assert!(req.to_ascii_lowercase().contains("cookie: session=abc123"));
+                    assert!(req.to_ascii_lowercase().contains("authorization: bearer dash_tok_123"));
                     let body = r#"{"models":[{"id":7,"platform":"pollinations","modelId":"flux","displayName":"Flux","modality":"image","enabled":true,"quotaLabel":null,"keyCount":0,"isCustom":false}]}"#;
                     let resp = format!(
                         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",

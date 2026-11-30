@@ -55,34 +55,108 @@ impl ColabProcessState {
             }
         }
 
-        let Some(mut child) = removed_child else {
-            return Ok(format!("No managed Colab background process on :{port}."));
-        };
-
-        let pid = child.id();
-        #[cfg(target_os = "windows")]
-        {
-            let _ = Command::new("taskkill")
-                .args(["/T", "/F", "/PID", &pid.to_string()])
-                .creation_flags(CREATE_NO_WINDOW)
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
+        let mut killed_managed_pid: Option<u32> = None;
+        if let Some(mut child) = removed_child {
+            let pid = child.id();
+            killed_managed_pid = Some(pid);
+            #[cfg(target_os = "windows")]
+            {
+                let _ = Command::new("taskkill")
+                    .args(["/T", "/F", "/PID", &pid.to_string()])
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+            }
+            let _ = child.kill();
+            let _ = child.wait();
         }
-        let _ = child.kill();
-        let _ = child.wait();
-        Ok(format!("Stopped background Colab server on :{port} (PID {pid})."))
+
+        let orphaned_count = kill_orphaned_python_on_port(port);
+        if let Some(pid) = killed_managed_pid {
+            return Ok(format!("Stopped background Colab server on :{port} (PID {pid})."));
+        }
+        if orphaned_count > 0 {
+            return Ok(format!("Stopped existing Colab server listener on :{port}."));
+        }
+        Ok(format!("No active Colab server found on :{port}."))
     }
 
     pub fn stop_all(&self) {
-        let ports: Vec<u16> = if let Ok(guard) = self.children.lock() {
-            guard.keys().copied().collect()
-        } else {
-            Vec::new()
-        };
+        let mut ports: Vec<u16> = vec![2504, 2505, 2506];
+        if let Ok(guard) = self.children.lock() {
+            for &p in guard.keys() {
+                if !ports.contains(&p) {
+                    ports.push(p);
+                }
+            }
+        }
         for port in ports {
             let _ = self.stop_port(port);
         }
+    }
+}
+
+pub fn parse_netstat_listening_pids(netstat_out: &str, port: u16) -> Vec<u32> {
+    let target_v4 = format!("127.0.0.1:{port}");
+    let target_any = format!("0.0.0.0:{port}");
+    let mut pids = Vec::new();
+    for line in netstat_out.lines() {
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        if parts.len() < 5 || !parts[0].eq_ignore_ascii_case("TCP") {
+            continue;
+        }
+        let local = parts[1];
+        let state = parts[3];
+        if (local == target_v4 || local == target_any) && state.eq_ignore_ascii_case("LISTENING") {
+            if let Ok(pid) = parts[4].parse::<u32>() {
+                if pid > 0 && !pids.contains(&pid) {
+                    pids.push(pid);
+                }
+            }
+        }
+    }
+    pids
+}
+
+fn kill_orphaned_python_on_port(port: u16) -> usize {
+    #[cfg(target_os = "windows")]
+    {
+        let Ok(out) = Command::new("netstat")
+            .args(["-ano", "-p", "TCP"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+        else {
+            return 0;
+        };
+        let text = String::from_utf8_lossy(&out.stdout);
+        let pids = parse_netstat_listening_pids(&text, port);
+        let mut killed = 0;
+        for pid in pids {
+            let Ok(task_out) = Command::new("tasklist")
+                .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+            else {
+                continue;
+            };
+            let task_text = String::from_utf8_lossy(&task_out.stdout).to_ascii_lowercase();
+            if task_text.contains("python") {
+                let _ = Command::new("taskkill")
+                    .args(["/T", "/F", "/PID", &pid.to_string()])
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+                killed += 1;
+            }
+        }
+        return killed;
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = port;
+        0
     }
 }
 
@@ -92,6 +166,7 @@ pub struct ColabStartResult {
     pub port: u16,
     pub pid: Option<u32>,
     pub shared_session: bool,
+    pub already_online: bool,
     pub message: String,
 }
 
@@ -287,6 +362,7 @@ pub async fn colab_start_server(
             port,
             pid: None,
             shared_session: use_shared,
+            already_online: true,
             message: format!("Colab server on :{port} is already online."),
         });
     }
@@ -296,6 +372,7 @@ pub async fn colab_start_server(
             port,
             pid: None,
             shared_session: use_shared,
+            already_online: false,
             message: format!("Colab server on :{port} is already starting in the background."),
         });
     }
@@ -421,6 +498,7 @@ pub async fn colab_start_server(
         port,
         pid: Some(pid),
         shared_session: use_shared,
+        already_online: false,
         message: if use_shared {
             format!("Started {py_script} silently on :{port} (shared session '{SHARED_COLAB_SESSION}', PID {pid}).")
         } else {
@@ -483,5 +561,16 @@ mod tests {
         assert!(deleted);
         assert!(!path.exists());
         assert!(log_paths.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn parses_netstat_listening_pids_only_for_target_port() {
+        let sample = "\
+  TCP    127.0.0.1:2505         0.0.0.0:0              LISTENING       57052\r\n\
+  TCP    127.0.0.1:2505         127.0.0.1:61652        ESTABLISHED     57052\r\n\
+  TCP    127.0.0.1:2504         0.0.0.0:0              LISTENING       1234\r\n";
+        assert_eq!(parse_netstat_listening_pids(sample, 2505), vec![57052]);
+        assert_eq!(parse_netstat_listening_pids(sample, 2504), vec![1234]);
+        assert!(parse_netstat_listening_pids(sample, 2506).is_empty());
     }
 }
