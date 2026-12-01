@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, watch } from 'vue';
+import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue';
 import { useGeneratorStore } from '../stores/generatorStore';
 import ProgressSpinner from 'primevue/progressspinner';
 import Button from 'primevue/button';
@@ -22,13 +22,87 @@ const offset = ref({ x: 0, y: 0 });
 const isDragging = ref(false);
 const startPos = ref({ x: 0, y: 0 });
 
+// Live preview stage measurement so every aspect ratio fits without scrollbars
+const PREVIEW_INSET = 24;
+const containerRef = ref<HTMLElement | null>(null);
+const containerSize = ref({ width: 0, height: 0 });
+const naturalSize = ref({ width: 0, height: 0 });
+let resizeObserver: ResizeObserver | null = null;
+
+const measureContainer = () => {
+    const el = containerRef.value;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    // jsdom and collapsed layouts report 0; the CSS 100% contain fallback covers those.
+    containerSize.value = {
+        width: Math.max(0, rect?.width || el.clientWidth || 0),
+        height: Math.max(0, rect?.height || el.clientHeight || 0),
+    };
+};
+
+const imageSize = computed(() => {
+    if (naturalSize.value.width > 0 && naturalSize.value.height > 0) return naturalSize.value;
+    const config = store.selectedGroup?.config;
+    return {
+        width: config?.width && config.width > 0 ? config.width : 1024,
+        height: config?.height && config.height > 0 ? config.height : 1024,
+    };
+});
+
+// Fit inside the measured stage while preserving aspect ratio; null means "let CSS contain do it".
+const fittedSize = computed(() => {
+    const availWidth = containerSize.value.width - PREVIEW_INSET * 2;
+    const availHeight = containerSize.value.height - PREVIEW_INSET * 2;
+    if (availWidth <= 0 || availHeight <= 0) return null;
+    const ratio = Math.min(availWidth / imageSize.value.width, availHeight / imageSize.value.height);
+    return {
+        width: Math.max(1, Math.floor(imageSize.value.width * ratio)),
+        height: Math.max(1, Math.floor(imageSize.value.height * ratio)),
+    };
+});
+
+const imageStyle = computed(() => {
+    const fit = fittedSize.value;
+    if (!fit) {
+        return { width: '100%', height: '100%', maxWidth: '100%', maxHeight: '100%' };
+    }
+    return { width: `${fit.width}px`, height: `${fit.height}px`, maxWidth: '100%', maxHeight: '100%' };
+});
+
+const handleImageLoad = (event: Event) => {
+    const img = event.target as HTMLImageElement | null;
+    if (img && img.naturalWidth > 0 && img.naturalHeight > 0) {
+        naturalSize.value = { width: img.naturalWidth, height: img.naturalHeight };
+    }
+    measureContainer();
+};
+
 // Upscale Dialog State
 const showUpscaleDialog = ref(false);
 const showUpscaleDialogV2 = ref(false);
 
 // Reset zoom when image changes
 watch(() => store.selectedImage?.id, () => {
+    naturalSize.value = { width: 0, height: 0 };
     resetZoom();
+});
+
+// Keep the fitted baseline centered when the stage is resized.
+watch(containerSize, () => {
+    if (scale.value === 1) offset.value = { x: 0, y: 0 };
+});
+
+onMounted(() => {
+    measureContainer();
+    if (typeof ResizeObserver !== 'undefined' && containerRef.value) {
+        resizeObserver = new ResizeObserver(() => measureContainer());
+        resizeObserver.observe(containerRef.value);
+    }
+});
+
+onBeforeUnmount(() => {
+    resizeObserver?.disconnect();
+    resizeObserver = null;
 });
 
 const handleWheel = (e: WheelEvent) => {
@@ -123,8 +197,9 @@ const handleDownload = async () => {
 </script>
 
 <template>
-    <div class="preview-container" @wheel="handleWheel" @mousedown="handleMouseDown" @mousemove="handleMouseMove"
-        @mouseup="handleMouseUp" @mouseleave="handleMouseUp">
+    <div ref="containerRef" class="preview-container" data-testid="preview-container" @wheel="handleWheel"
+        @mousedown="handleMouseDown" @mousemove="handleMouseMove" @mouseup="handleMouseUp" @mouseleave="handleMouseUp"
+        @dblclick="resetZoom">
         <div v-if="store.selectedImage" class="viewport">
 
             <div v-if="store.selectedImage.status === 'pending'" class="centered-content">
@@ -150,7 +225,7 @@ const handleDownload = async () => {
                 <!-- Zoom Layer Wrapper -->
                 <div class="zoom-layer" :style="layerStyle">
                     <img :src="store.selectedImage.path" alt="Generated Image" class="preview-image"
-                        @dragstart.prevent />
+                        data-testid="preview-image" :style="imageStyle" @load="handleImageLoad" @dragstart.prevent />
                 </div>
 
                 <!-- Corner Overlays -->
@@ -234,12 +309,15 @@ const handleDownload = async () => {
 }
 
 .preview-image {
+    /* Fitted pixel size comes from inline styles; these clamp it inside the stage. */
+    width: 100%;
+    height: 100%;
     max-width: 100%;
     max-height: 100%;
     object-fit: contain;
+    display: block;
     user-select: none;
     -webkit-user-drag: none;
-    /* Default smooth scaling */
 }
 
 .overlay {

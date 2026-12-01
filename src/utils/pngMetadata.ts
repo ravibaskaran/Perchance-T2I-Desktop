@@ -291,6 +291,18 @@ export function buildMetadataEntriesFromSnapshot(
     if (snapshot.resolved.prompt && snapshot.resolved.prompt !== snapshot.requested.prompt) {
         entries.push(['Perchance_ResolvedPrompt', snapshot.resolved.prompt]);
     }
+    if (snapshot.requested.scratchpadPositive) {
+        entries.push(['Perchance_ScratchpadPositive', snapshot.requested.scratchpadPositive]);
+    }
+    if (snapshot.requested.scratchpadNegative) {
+        entries.push(['Perchance_ScratchpadNegative', snapshot.requested.scratchpadNegative]);
+    }
+    if (snapshot.requested.scratchpadPlacement) {
+        entries.push(['Perchance_ScratchpadPlacement', snapshot.requested.scratchpadPlacement]);
+    }
+    if (snapshot.resolved.negative && snapshot.resolved.negative !== snapshot.requested.negative) {
+        entries.push(['Perchance_ResolvedNegative', snapshot.resolved.negative]);
+    }
     return entries;
 }
 
@@ -321,6 +333,7 @@ export function entriesToInspectedRecord(
     const seed = seedRaw !== undefined && /^-?\d+$/.test(seedRaw.trim()) ? parseInt(seedRaw.trim(), 10) : undefined;
     const steps = stepsRaw !== undefined && /^\d+$/.test(stepsRaw.trim()) ? parseInt(stepsRaw.trim(), 10) : undefined;
     const guidanceScale = cfgRaw !== undefined && !Number.isNaN(Number(cfgRaw)) ? Number(cfgRaw) : undefined;
+    const placementRaw = map.get('Perchance_ScratchpadPlacement');
 
     return {
         sourceKind: 'file',
@@ -329,6 +342,7 @@ export function entriesToInspectedRecord(
         displayPrompt: prompt,
         resolvedPrompt: map.get('Perchance_ResolvedPrompt'),
         negativePrompt: map.get('MOSS_Negative') ?? '',
+        resolvedNegative: map.get('Perchance_ResolvedNegative'),
         provider: isMoss ? 'moss' : providerEndpoint ? 'proxy' : 'unknown',
         providerLabel: isMoss
             ? formatProviderLabel('moss')
@@ -347,5 +361,9 @@ export function entriesToInspectedRecord(
         seed,
         seedSource: seed !== undefined ? 'server' : 'unknown',
         createdAt: map.get('MOSS_Created'),
+        scratchpadPositive: map.get('Perchance_ScratchpadPositive'),
+        scratchpadNegative: map.get('Perchance_ScratchpadNegative'),
+        scratchpadPlacement:
+            placementRaw === 'prepend' || placementRaw === 'append' ? placementRaw : undefined,
     };
 }

@@ -6,10 +6,13 @@ import ImagePreview from './components/ImagePreview.vue';
 import SavedPromptDock from './components/SavedPromptDock.vue';
 import HistoryPanel from './components/HistoryPanel.vue';
 import BrowseImagesView from './components/BrowseImagesView.vue';
+import ScratchpadPanel from './components/ScratchpadPanel.vue';
 import { useGeneratorStore } from './stores/generatorStore';
+import { useScratchpadStore } from './stores/scratchpadStore';
 import { useThemeStore, type ThemePreference } from './stores/themeStore';
 
 const store = useGeneratorStore();
+const scratchpadStore = useScratchpadStore();
 const themeStore = useThemeStore();
 
 const workspaceMode = ref<'create' | 'browse'>('create');
@@ -53,6 +56,15 @@ onMounted(async () => {
                     </button>
                 </nav>
 
+                <button type="button" class="mode-btn scratchpad-toggle"
+                    :class="{ active: scratchpadStore.isOpen || scratchpadStore.hasAnyActive }"
+                    :aria-pressed="scratchpadStore.isOpen" aria-label="Toggle persistent scratchpad"
+                    data-testid="header-scratchpad-btn" @click="scratchpadStore.toggleOpen()">
+                    <i class="pi pi-bookmark"></i>
+                    <span>Scratchpad</span>
+                    <span class="sp-pill-badge tabular">{{ scratchpadStore.activeSummaryLabel }}</span>
+                </button>
+
                 <span v-if="store.totalImagesCount > 0" class="session-pill tabular">
                     {{ priorImagesCount }} prior · {{ store.currentSessionImagesCount }} this session
                 </span>
@@ -78,8 +90,9 @@ onMounted(async () => {
                 <PromptList class="prompt-section" @open-browse="workspaceMode = 'browse'" />
             </div>
 
-            <!-- Main area: Preview + Saved Prompt Dock + History -->
+            <!-- Main area: Scratchpad + Preview + Saved Prompt Dock + History -->
             <div class="main-area">
+                <ScratchpadPanel />
                 <ImagePreview class="preview-area" @open-browse="workspaceMode = 'browse'" />
                 <SavedPromptDock />
                 <HistoryPanel class="history-area" />
@@ -179,6 +192,29 @@ onMounted(async () => {
     background: rgba(0, 0, 0, 0.18);
 }
 
+.sp-pill-badge {
+    padding: 0 0.34rem;
+    border-radius: 999px;
+    font-size: 0.63rem;
+    font-weight: 700;
+    letter-spacing: 0.01em;
+    color: var(--app-text-muted);
+    background: var(--app-elevated);
+    border: 1px solid var(--app-border);
+}
+
+.mode-btn.active .sp-pill-badge {
+    color: var(--app-accent-fg);
+    background: rgba(0, 0, 0, 0.2);
+    border-color: transparent;
+}
+
+@media (max-width: 1100px) {
+    .scratchpad-toggle span:not(.sp-pill-badge) {
+        display: none;
+    }
+}
+
 .session-pill {
     font-size: 0.72rem;
     color: var(--app-text-muted);
@@ -200,24 +236,33 @@ onMounted(async () => {
 }
 
 .left-sidebar {
-    width: 20rem;
+    width: 21rem;
+    flex-shrink: 0;
     display: flex;
     flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    overflow: hidden;
     background: var(--app-sidebar);
     border-right: 1px solid var(--app-border);
 }
 
 .control-section {
-    padding: 1rem;
+    padding: 0.65rem 0.75rem;
     border-bottom: 1px solid var(--app-border);
-    max-height: 62vh;
+    flex-shrink: 1;
+    min-width: 0;
+    min-height: 0;
+    overflow-x: hidden;
     overflow-y: auto;
-    flex-shrink: 0;
+    scrollbar-width: none;
 }
 
-.prompt-section {
+.left-sidebar > .prompt-section {
     flex: 1;
-    min-height: 0;
+    min-height: 8.5rem;
+    min-width: 0;
+    overflow: hidden;
 }
 
 .main-area {
@@ -229,7 +274,7 @@ onMounted(async () => {
 
 .preview-area {
     flex: 1;
-    min-height: 0;
+    min-height: 8rem;
 }
 
 .history-area {

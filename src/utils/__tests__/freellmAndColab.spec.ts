@@ -251,6 +251,34 @@ describe('FreeLLMAPI, headless shared Colab, and scalable provider UI', () => {
         expect(mm.find('[data-testid="settings-nav-colab"]').exists()).toBe(true);
     });
 
+    it('keeps the Colab status strip and prompt textareas compact inside the sidebar', async () => {
+        invokeMock.mockResolvedValue([2504]);
+
+        const modelsStore = useModelsStore();
+        modelsStore.setColabRepoPath('E:\\tmp\\colabimageapi');
+        modelsStore.colabManagedPorts = [2504];
+        const genStore = useGeneratorStore();
+        genStore.config.model = 'colab-zimage-turbo';
+
+        const cp = mount(ControlPanel, {
+            global: {
+                plugins: [PrimeVue],
+                directives: { tooltip: Tooltip },
+            },
+        });
+        await flushPromises();
+
+        const strip = cp.get('[data-testid="colab-status-bar"]');
+        expect(strip.text()).toContain('COLAB:');
+        const buttonLabels = strip.findAll('button').map((b) => b.text());
+        expect(buttonLabels).toEqual(expect.arrayContaining(['Check', 'Start All', 'Stop All']));
+
+        const textareas = cp.findAll('textarea.prompt-input');
+        expect(textareas).toHaveLength(2);
+        expect(textareas[0].attributes('rows')).toBe('2');
+        expect(textareas[1].attributes('rows')).toBe('1');
+    });
+
     it('clears persisted isGenerating lock and interrupted pending images on startup and cancel', async () => {
         localStorage.setItem(
             'generator',

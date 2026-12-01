@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, watch } from 'vue';
-import { useGeneratorStore } from '../stores/generatorStore';
+import { useGeneratorStore, type GeneratorConfig } from '../stores/generatorStore';
 import { useModelsStore } from '../stores/modelsStore';
 import { useStylesStore } from '../stores/stylesStore';
 import { styleList } from '../constants/artStyles';
-import { generateImage } from '../utils/textToImageApi';
+import { generateImage, resolvePromptStrings } from '../utils/textToImageApi';
 import { saveToCache, loadFromCache } from '../utils/imageCache';
 import { getBuiltInStyleThumbnail, getStyleThumbSlug } from '../utils/styleThumbnails';
 import ProgressSpinner from 'primevue/progressspinner';
@@ -58,7 +58,7 @@ const generateAndCacheThumbnail = async (styleName: string) => {
             generatorStore.config.provider === 'moss' || modelsStore.getCustomModelById(generatorStore.config.model)
                 ? 'zimage'
                 : generatorStore.config.model;
-        const blob = await generateImage({
+        const config: GeneratorConfig = {
             provider: 'proxy',
             prompt: getThumbnailPrompt(styleName),
             negative: "camera, lens, holding camera, photographer, (worst quality, low quality, normal quality, lowres, low details, oversaturated, undersaturated, overexposed, underexposed, grayscale, bw, bad photo, bad photography, bad art:1.4), (watermark, signature, text font, username, error, logo, words, letters, digits, autograph, trademark, name:1.2), (blur, blurry, grainy), morbid, ugly, asymmetrical, mutated malformed, mutilated, poorly lit, bad shadow, draft, cropped, out of frame, cut off, censored, jpeg artifacts, out of focus, glitch, duplicate, (airbrushed, cartoon, anime, semi-realistic, cgi, render, blender, digital art, manga, sketch, 3d, dual exposure, bad transition, watermark, face, distortion:0.5)",
@@ -71,7 +71,12 @@ const generateAndCacheThumbnail = async (styleName: string) => {
             seed: 42, // Consistent seed for same style
             useSeed: true,
             language: 'en'
-        }, { throwOnError: true });
+        };
+        // Thumbnails are style previews: null context keeps the user's scratchpad out of them.
+        const blob = await generateImage(config, {
+            throwOnError: true,
+            preResolved: resolvePromptStrings(config, null),
+        });
 
         if (blob) {
             await saveToCache(id, blob);

@@ -10,7 +10,8 @@ import { useMossStore } from '../stores/mossStore';
 import { usePollinationsStore } from '../stores/pollinationsStore';
 import { useFreellmStore } from '../stores/freellmStore';
 import { isTauri } from '../utils/saveImage';
-import { resolveStyle } from '../utils/styleResolver';
+import { resolvePromptStrings } from '../utils/textToImageApi';
+import { normalizeScratchpadSegment, useScratchpadStore } from '../stores/scratchpadStore';
 import * as components from '../constants/promptComponents';
 import {
     MOSS_DIMENSION_PRESETS,
@@ -68,6 +69,7 @@ const modelsStore = useModelsStore();
 const mossStore = useMossStore();
 const pollinationsStore = usePollinationsStore();
 const freellmStore = useFreellmStore();
+const scratchpadStore = useScratchpadStore();
 const toast = useToast();
 const styleManagerVisible = ref(false);
 const modelManagerVisible = ref(false);
@@ -107,13 +109,17 @@ const mossStepsRange = computed(() => {
 });
 const mossCfgLocked = computed(() => !mossStore.isGenericProfile && isGuidanceLocked(mossStore.mode));
 const mossBlockReason = computed(() =>
-    isMossProvider.value ? mossStore.getPreFlightBlockReason(store.config.prompt) : null
+    isMossProvider.value ? mossStore.getPreFlightBlockReason(scratchpadStore.getEffectivePrompt(store.config.prompt)) : null
 );
 const pollinationsBlockReason = computed(() =>
-    isPollinationsProvider.value ? pollinationsStore.getPreFlightBlockReason(store.config.prompt) : null
+    isPollinationsProvider.value
+        ? pollinationsStore.getPreFlightBlockReason(scratchpadStore.getEffectivePrompt(store.config.prompt))
+        : null
 );
 const freellmBlockReason = computed(() =>
-    isFreellmProvider.value ? freellmStore.getPreFlightBlockReason(store.config.prompt) : null
+    isFreellmProvider.value
+        ? freellmStore.getPreFlightBlockReason(scratchpadStore.getEffectivePrompt(store.config.prompt))
+        : null
 );
 
 const mossStatusSeverity = computed(() => {
@@ -376,15 +382,9 @@ const onDialogShow = () => {
     }, 100);
 };
 
-const previewPrompt = computed(() => {
-    const style = resolveStyle(store.config.artStyle);
-    return style.prompt(store.config);
-});
+const previewPrompt = computed(() => resolvePromptStrings(store.config).prompt);
 
-const previewNegative = computed(() => {
-    const style = resolveStyle(store.config.artStyle);
-    return style.negative(store.config);
-});
+const previewNegative = computed(() => resolvePromptStrings(store.config).negative);
 
 const escapeHtml = (text: string) => {
     if (!text) return '';
@@ -398,26 +398,53 @@ const escapeHtml = (text: string) => {
     return text.toString().replace(/[&<>"']/g, (m) => map[m]);
 };
 
-const highlightText = (fullText: string, fragment: string) => {
-    if (!fullText) return '';
-    const escapedFull = escapeHtml(fullText);
-    if (!fragment) return escapedFull;
-
-    const escapedFragment = escapeHtml(fragment);
-    if (!escapedFragment) return escapedFull;
-
-    // Split by the fragment and join with the highlighted version
-    // This handles multiple occurrences
-    return escapedFull.split(escapedFragment).join(`<span class="highlight">${escapedFragment}</span>`);
+// Escape-safe single pass: picks the earliest remaining token and never re-scans inserted markup.
+const highlightSegments = (fullText: string, segments: { text: string; className: string }[]) => {
+    let rest = fullText;
+    let html = '';
+    while (rest) {
+        let bestIndex = -1;
+        let bestSegment: { text: string; className: string } | null = null;
+        for (const segment of segments) {
+            if (!segment.text) continue;
+            const index = rest.indexOf(segment.text);
+            if (index !== -1 && (bestIndex === -1 || index < bestIndex)) {
+                bestIndex = index;
+                bestSegment = segment;
+            }
+        }
+        if (!bestSegment) {
+            html += escapeHtml(rest);
+            break;
+        }
+        html += escapeHtml(rest.slice(0, bestIndex));
+        html += `<span class="${bestSegment.className}">${escapeHtml(bestSegment.text)}</span>`;
+        rest = rest.slice(bestIndex + bestSegment.text.length);
+    }
+    return html;
 };
 
-const formattedPreviewPrompt = computed(() => {
-    return highlightText(previewPrompt.value, store.config.prompt);
-});
+const activePositiveContext = computed(() =>
+    scratchpadStore.hasActivePositive ? normalizeScratchpadSegment(scratchpadStore.activePositiveText) : ''
+);
 
-const formattedPreviewNegative = computed(() => {
-    return highlightText(previewNegative.value, store.config.negative);
-});
+const activeNegativeContext = computed(() =>
+    scratchpadStore.hasActiveNegative ? normalizeScratchpadSegment(scratchpadStore.activeNegativeText) : ''
+);
+
+const formattedPreviewPrompt = computed(() =>
+    highlightSegments(previewPrompt.value, [
+        { text: activePositiveContext.value, className: 'highlight-scratchpad' },
+        { text: store.config.prompt, className: 'highlight' },
+    ])
+);
+
+const formattedPreviewNegative = computed(() =>
+    highlightSegments(previewNegative.value, [
+        { text: activeNegativeContext.value, className: 'highlight-scratchpad' },
+        { text: store.config.negative, className: 'highlight' },
+    ])
+);
 </script>
 
 <template>
@@ -578,14 +605,23 @@ const formattedPreviewNegative = computed(() => {
             </div>
         </Popover>
 
+        <!-- Persistent scratchpad trigger -->
+        <button type="button" class="scratchpad-trigger" :class="{ active: scratchpadStore.hasAnyActive }"
+            :aria-pressed="scratchpadStore.isOpen" data-testid="control-scratchpad-btn"
+            title="Toggle persistent scratchpad context" @click="scratchpadStore.toggleOpen()">
+            <i class="pi pi-bookmark"></i>
+            <span>Scratchpad: {{ scratchpadStore.activeSummaryLabel }}</span>
+            <i class="pi pi-chevron-down trigger-chevron" :class="{ open: scratchpadStore.isOpen }"></i>
+        </button>
+
         <!-- Prompts -->
         <div class="prompt-row">
-            <Textarea v-model="store.config.prompt" rows="3" fluid class="prompt-input"
+            <Textarea v-model="store.config.prompt" rows="2" fluid class="prompt-input"
                 :maxlength="isMossProvider ? 2000 : undefined"
                 :placeholder="!isMossProvider && store.config.language !== 'en' ? `Prompt (auto translate ${currentLanguage.label} to EN)` : 'Prompt'" />
             <div class="side-actions">
                 <Button icon="pi pi-expand" severity="secondary" size="small" v-tooltip.top="'Expand'"
-                    @click="openPromptDialog('prompt')" class="action-btn" />
+                    @click="openPromptDialog('prompt')" class="action-btn" data-testid="expand-prompt-btn" />
                 <Button v-if="store.config.prompt" icon="pi pi-times" severity="secondary" text size="small"
                     class="action-btn clear-btn" @click="store.config.prompt = ''" />
             </div>
@@ -593,7 +629,7 @@ const formattedPreviewNegative = computed(() => {
 
         <!-- Negative -->
         <div class="prompt-row" :class="{ 'dimmed-field': (isMossProvider && mossCfgLocked) || isFreellmProvider }">
-            <Textarea v-model="store.config.negative" rows="2" autoResize fluid
+            <Textarea v-model="store.config.negative" rows="1" fluid
                 :maxlength="isMossProvider ? 2000 : undefined"
                 :placeholder="isMossProvider && mossCfgLocked ? 'Negative (ignored in Draft/Fast mode)' : isFreellmProvider ? 'Negative (ignored by FreeLLMAPI)' : 'Negative'"
                 class="prompt-input" />
@@ -820,17 +856,22 @@ const formattedPreviewNegative = computed(() => {
 .control-panel-content {
     display: flex;
     flex-direction: column;
-    gap: 0.5rem;
+    gap: 0.38rem;
+    min-width: 0;
+    width: 100%;
+    overflow-x: hidden;
 }
 
 .row {
     display: flex;
     align-items: center;
     gap: 0.5rem;
+    min-width: 0;
 }
 
 .flex-1 {
     flex: 1;
+    min-width: 0;
 }
 
 .hint {
@@ -889,9 +930,18 @@ const formattedPreviewNegative = computed(() => {
 
 .prompt-input {
     flex: 1;
-    max-height: 4.5rem;
-    overflow-y: auto !important;
+    min-width: 0;
+    max-height: 3.4rem;
+    overflow-y: auto;
+    scrollbar-width: none;
     resize: none !important;
+    font-size: 0.8rem;
+    line-height: 1.3;
+    padding: 0.35rem 0.5rem;
+}
+
+.prompt-input::-webkit-scrollbar {
+    display: none;
 }
 
 .side-actions {
@@ -1128,25 +1178,85 @@ const formattedPreviewNegative = computed(() => {
     padding: 0 4px;
 }
 
+:deep(.highlight-scratchpad) {
+    color: var(--app-accent);
+    font-weight: 600;
+    background-color: var(--app-accent-soft);
+    border-radius: 4px;
+    padding: 0 4px;
+    box-shadow: inset 0 0 0 1px var(--app-accent-border);
+}
+
+.scratchpad-trigger {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+    width: 100%;
+    min-width: 0;
+    padding: 0.2rem 0.45rem;
+    border-radius: 6px;
+    border: 1px solid var(--app-border);
+    background: var(--app-panel);
+    color: var(--app-text-muted);
+    font-size: 0.7rem;
+    cursor: pointer;
+    text-align: left;
+}
+
+.scratchpad-trigger:hover {
+    background: var(--app-hover);
+}
+
+.scratchpad-trigger.active {
+    border-color: var(--app-accent-border);
+    background: var(--app-accent-soft);
+    color: var(--app-accent);
+    font-weight: 600;
+}
+
+.scratchpad-trigger .trigger-chevron {
+    margin-left: auto;
+    font-size: 0.6rem;
+    transition: transform 0.15s;
+}
+
+.scratchpad-trigger .trigger-chevron.open {
+    transform: rotate(180deg);
+}
+
 .provider-block {
     display: flex;
     flex-direction: column;
     gap: 0.25rem;
+    min-width: 0;
 }
 
 .provider-subtitle {
     font-size: 0.7rem;
     color: var(--p-surface-400);
     line-height: 1.25;
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
 }
 
 .moss-status-row,
 .status-strip {
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
     gap: 0.35rem;
+    row-gap: 0.25rem;
+    column-gap: 0.3rem;
     padding: 0.15rem 0.1rem;
     min-height: 1.65rem;
+    min-width: 0;
+}
+
+.status-strip :deep(.p-button) {
+    padding: 0.15rem 0.38rem !important;
+    font-size: 0.72rem !important;
 }
 
 .mono-status-line {
@@ -1170,7 +1280,19 @@ const formattedPreviewNegative = computed(() => {
     display: flex;
     flex-direction: column;
     gap: 0.2rem;
+    padding: 0.2rem 0.3rem;
+    font-size: 0.68rem;
+    line-height: 1.3;
     font-variant-numeric: tabular-nums;
+    min-width: 0;
+}
+
+.button-group {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 0.25rem;
+    min-width: 0;
 }
 
 .moss-warn-text {

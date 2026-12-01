@@ -862,6 +862,22 @@ onBeforeUnmount(() => {
                         <p class="prompt-box muted">{{ activeRecord.inspected.negativePrompt || 'None' }}</p>
                     </div>
 
+                    <div v-if="activeRecord.inspected.scratchpadPositive || activeRecord.inspected.scratchpadNegative"
+                        class="insp-block" data-testid="browse-scratchpad-block">
+                        <div class="block-head">
+                            <span>Scratchpad Context</span>
+                            <span v-if="activeRecord.inspected.scratchpadPlacement" class="origin-pill">
+                                {{ activeRecord.inspected.scratchpadPlacement }}
+                            </span>
+                        </div>
+                        <p v-if="activeRecord.inspected.scratchpadPositive" class="prompt-box muted">
+                            <span class="sp-tag">+</span>{{ activeRecord.inspected.scratchpadPositive }}
+                        </p>
+                        <p v-if="activeRecord.inspected.scratchpadNegative" class="prompt-box muted">
+                            <span class="sp-tag">-</span>{{ activeRecord.inspected.scratchpadNegative }}
+                        </p>
+                    </div>
+
                     <div class="insp-block">
                         <div class="block-head"><span>Generation Parameters</span></div>
                         <dl class="meta-grid tabular">
@@ -926,6 +942,7 @@ onBeforeUnmount(() => {
     flex: 1;
     min-height: 0;
     min-width: 0;
+    overflow: hidden;
     background: var(--app-bg);
     color: var(--app-text);
 }
@@ -945,6 +962,8 @@ onBeforeUnmount(() => {
     display: flex;
     flex-direction: column;
     min-height: 0;
+    min-width: 0;
+    overflow: hidden;
     background: var(--app-sidebar);
     border-right: 1px solid var(--app-border);
 }
@@ -1022,11 +1041,18 @@ onBeforeUnmount(() => {
 .rail-scroll {
     flex: 1;
     overflow-y: auto;
+    /* Keep the rail chrome-free on every platform; content still scrolls. */
+    scrollbar-width: none;
+    -ms-overflow-style: none;
     padding: 0.75rem;
     display: flex;
     flex-direction: column;
     gap: 1.1rem;
     font-size: 0.78rem;
+}
+
+.rail-scroll::-webkit-scrollbar {
+    display: none;
 }
 
 .facet-group {
@@ -1177,6 +1203,7 @@ onBeforeUnmount(() => {
     flex: 1;
     min-width: 0;
     min-height: 0;
+    overflow: hidden;
     display: flex;
     flex-direction: column;
     background: var(--app-panel);
@@ -1329,10 +1356,17 @@ onBeforeUnmount(() => {
 .grid-viewport {
     flex: 1;
     overflow-y: auto;
+    overflow-x: hidden;
+    scrollbar-width: none;
+    -ms-overflow-style: none;
     padding: 1rem;
     display: flex;
     flex-direction: column;
     gap: 1.4rem;
+}
+
+.grid-viewport::-webkit-scrollbar {
+    display: none;
 }
 
 .date-section {
@@ -1545,6 +1579,8 @@ onBeforeUnmount(() => {
 .loupe-viewport {
     flex: 1;
     min-height: 0;
+    min-width: 0;
+    overflow: hidden;
     display: flex;
     flex-direction: column;
 }
@@ -1552,6 +1588,7 @@ onBeforeUnmount(() => {
 .loupe-canvas {
     flex: 1;
     min-height: 0;
+    min-width: 0;
     position: relative;
     display: flex;
     align-items: center;
@@ -1562,17 +1599,23 @@ onBeforeUnmount(() => {
 }
 
 .loupe-frame {
-    max-width: 100%;
-    max-height: 100%;
+    width: 100%;
+    height: 100%;
+    min-width: 0;
+    min-height: 0;
     display: flex;
     align-items: center;
     justify-content: center;
+    overflow: hidden;
 }
 
 .loupe-img {
     max-width: 100%;
-    max-height: calc(100vh - 230px);
+    max-height: 100%;
+    width: auto;
+    height: auto;
     object-fit: contain;
+    display: block;
     border-radius: 8px;
     border: 1px solid var(--app-border);
     cursor: zoom-in;
@@ -1667,6 +1710,13 @@ onBeforeUnmount(() => {
     align-items: center;
     gap: 0.45rem;
     overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+}
+
+.filmstrip::-webkit-scrollbar {
+    display: none;
 }
 
 .film-thumb {
@@ -1709,15 +1759,24 @@ onBeforeUnmount(() => {
     display: flex;
     flex-direction: column;
     min-height: 0;
+    min-width: 0;
+    overflow: hidden;
 }
 
 .inspector-scroll {
     flex: 1;
     overflow-y: auto;
+    overflow-x: hidden;
+    scrollbar-width: none;
+    -ms-overflow-style: none;
     padding: 0.9rem;
     display: flex;
     flex-direction: column;
     gap: 0.9rem;
+}
+
+.inspector-scroll::-webkit-scrollbar {
+    display: none;
 }
 
 .insp-header {
@@ -1794,6 +1853,15 @@ onBeforeUnmount(() => {
     line-height: 1.45;
     word-break: break-word;
     user-select: text;
+}
+
+.sp-tag {
+    display: inline-block;
+    min-width: 0.9rem;
+    margin-right: 0.3rem;
+    text-align: center;
+    font-weight: 700;
+    color: var(--app-accent);
 }
 
 .meta-grid {

@@ -1,5 +1,5 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { createApp } from 'vue';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { createApp, nextTick } from 'vue';
 import { createPinia, setActivePinia } from 'pinia';
 import { mount, flushPromises } from '@vue/test-utils';
 import PrimeVue from 'primevue/config';
@@ -10,6 +10,7 @@ import { useGeneratorStore, type PromptGroup } from '../../stores/generatorStore
 import * as imageCache from '../imageCache';
 import PromptList from '../../components/PromptList.vue';
 import BrowseImagesView from '../../components/BrowseImagesView.vue';
+import ImagePreview from '../../components/ImagePreview.vue';
 
 vi.mock('@tauri-apps/api/core', () => ({
     invoke: vi.fn(),
@@ -232,5 +233,162 @@ describe('Dark/Light/System theming, session isolation, and Browse Images UI', (
         expect(store.config.width).toBe(1344);
         expect(store.config.seed).toBe(777111);
         expect(browse.emitted('switch-to-create')).toBeTruthy();
+    });
+
+    describe('ImagePreview stage auto-fit', () => {
+        const stageRect = (width: number, height: number): DOMRect => ({
+            width,
+            height,
+            top: 0,
+            left: 0,
+            right: width,
+            bottom: height,
+            x: 0,
+            y: 0,
+            toJSON: () => ({}),
+        } as DOMRect);
+
+        class ResizeObserverStub {
+            static instances: ResizeObserverStub[] = [];
+            callback: ResizeObserverCallback;
+            constructor(callback: ResizeObserverCallback) {
+                this.callback = callback;
+                ResizeObserverStub.instances.push(this);
+            }
+            observe() {}
+            unobserve() {}
+            disconnect() {}
+            resize() {
+                this.callback([], this as unknown as ResizeObserver);
+            }
+        }
+
+        const makeFitGroup = (label: string, width: number, height: number) =>
+            makeGroup({
+                id: `fit-${label}`,
+                promptText: `fit ${label}`,
+                config: {
+                    provider: 'proxy',
+                    prompt: `fit ${label}`,
+                    negative: '',
+                    artStyle: 'No Style',
+                    model: 'zimage',
+                    guidanceScale: 7,
+                    width,
+                    height,
+                    language: 'en',
+                },
+            });
+
+        afterEach(() => {
+            vi.unstubAllGlobals();
+        });
+
+        it('fits portrait, square, and landscape images to the live stage, then zoom resets to the fitted baseline', async () => {
+            vi.stubGlobal('ResizeObserver', ResizeObserverStub);
+            ResizeObserverStub.instances = [];
+
+            const store = useGeneratorStore();
+            const cases = [
+                { label: 'portrait', width: 768, height: 1024 },
+                { label: 'square', width: 1024, height: 1024 },
+                { label: 'landscape', width: 1920, height: 1088 },
+            ];
+            const groups = cases.map((c) => makeFitGroup(c.label, c.width, c.height));
+
+            let stageWidth = 900;
+            let stageHeight = 640;
+            const inset = 24;
+
+            store.promptGroups = groups;
+            store.selectedGroup = groups[0];
+            store.selectedImage = groups[0].images[0];
+
+            const wrapper = mount(ImagePreview, {
+                global: {
+                    plugins: [PrimeVue],
+                    directives: { tooltip: Tooltip },
+                },
+            });
+            await nextTick();
+
+            const container = wrapper.get('[data-testid="preview-container"]');
+            const imageWrapper = wrapper.get('[data-testid="preview-image"]');
+            const imageEl = imageWrapper.element as HTMLImageElement;
+
+            // jsdom reports a zero-sized stage, so the component keeps the CSS contain fallback.
+            expect(imageEl.style.width).toBe('100%');
+            expect(imageEl.style.height).toBe('100%');
+            expect(imageEl.style.maxWidth).toBe('100%');
+            expect(imageEl.style.maxHeight).toBe('100%');
+
+            Object.defineProperty(container.element, 'getBoundingClientRect', {
+                configurable: true,
+                value: () => stageRect(stageWidth, stageHeight),
+            });
+
+            for (let i = 0; i < cases.length; i += 1) {
+                const c = cases[i];
+                store.selectedGroup = groups[i];
+                store.selectedImage = groups[i].images[0];
+                await nextTick();
+
+                Object.defineProperty(imageEl, 'naturalWidth', { configurable: true, value: c.width });
+                Object.defineProperty(imageEl, 'naturalHeight', { configurable: true, value: c.height });
+                await imageWrapper.trigger('load');
+                await nextTick();
+
+                const availWidth = stageWidth - inset * 2;
+                const availHeight = stageHeight - inset * 2;
+                const fittedWidth = Number.parseFloat(imageEl.style.width);
+                const fittedHeight = Number.parseFloat(imageEl.style.height);
+
+                expect(Number.isFinite(fittedWidth) && Number.isFinite(fittedHeight)).toBe(true);
+                expect(fittedWidth).toBeLessThanOrEqual(availWidth + 1);
+                expect(fittedHeight).toBeLessThanOrEqual(availHeight + 1);
+                // Aspect ratio is preserved and one axis fills the stage, so the image never overflows.
+                expect(Math.abs(fittedWidth / fittedHeight - c.width / c.height)).toBeLessThan(0.01);
+                expect(Math.min(availWidth - fittedWidth, availHeight - fittedHeight)).toBeLessThan(1.5);
+                expect(imageEl.style.maxWidth).toBe('100%');
+                expect(imageEl.style.maxHeight).toBe('100%');
+            }
+
+            // Wheel zoom works on top of the fitted baseline.
+            await container.trigger('wheel', { deltaY: -100, clientX: 450, clientY: 320 });
+            expect(wrapper.get('.zoom-level').text()).toBe('110%');
+            const layer = wrapper.get('.zoom-layer');
+            expect(layer.attributes('style')).toContain('scale(1.1)');
+
+            // Click-drag panning still moves the zoomed image.
+            await container.trigger('mousedown', { clientX: 450, clientY: 320 });
+            await container.trigger('mousemove', { clientX: 490, clientY: 350 });
+            await container.trigger('mouseup');
+            expect(layer.attributes('style')).toContain('translate(-5px, -2px)');
+
+            // Double-click returns to the fitted baseline (100%).
+            await container.trigger('dblclick');
+            await nextTick();
+            expect(wrapper.find('.zoom-level').exists()).toBe(false);
+            const layerTransform = () => (wrapper.get('.zoom-layer').element as HTMLElement).style.transform;
+            expect(layerTransform()).toMatch(/^translate\(0px(, 0px)?\) scale\(1\)/);
+
+            // Panning at the fitted baseline, then resizing the window, re-centers the image.
+            await container.trigger('mousedown', { clientX: 100, clientY: 100 });
+            await container.trigger('mousemove', { clientX: 130, clientY: 120 });
+            await container.trigger('mouseup');
+            expect(layer.attributes('style')).toContain('translate(30px, 20px)');
+
+            stageWidth = 600;
+            stageHeight = 400;
+            ResizeObserverStub.instances.forEach((observer) => observer.resize());
+            await nextTick();
+
+            expect(layerTransform()).toMatch(/^translate\(0px(, 0px)?\) scale\(1\)/);
+            expect(layerTransform()).not.toContain('translate(30px');
+            expect(Number.parseFloat(imageEl.style.width)).toBeLessThanOrEqual(600 - inset * 2 + 1);
+            expect(Number.parseFloat(imageEl.style.height)).toBeLessThanOrEqual(400 - inset * 2 + 1);
+
+            wrapper.unmount();
+        });
     });
 });

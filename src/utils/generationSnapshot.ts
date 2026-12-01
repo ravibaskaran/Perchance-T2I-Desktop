@@ -1,4 +1,5 @@
 import type { GeneratorConfig, GeneratedImage, PromptGroup } from '../stores/generatorStore';
+import type { ScratchpadPlacement } from '../stores/scratchpadStore';
 
 export type ProviderId = 'proxy' | 'pollinations' | 'freellm' | 'moss';
 export type MossMode = 'draft_3step' | 'fast_6step' | 'quality_cfg';
@@ -23,6 +24,9 @@ export interface GenerationSnapshot {
         count: number;
         mode?: MossMode;
         steps?: number;
+        scratchpadPositive?: string;
+        scratchpadNegative?: string;
+        scratchpadPlacement?: ScratchpadPlacement;
     };
     resolved: {
         prompt: string;
@@ -60,6 +64,9 @@ export interface InspectedRecord {
     createdAt?: string;
     status?: 'pending' | 'completed' | 'failed';
     errorMessage?: string;
+    scratchpadPositive?: string;
+    scratchpadNegative?: string;
+    scratchpadPlacement?: ScratchpadPlacement;
 }
 
 export interface RestoreCompatibility {
@@ -134,6 +141,9 @@ export function buildInspectionRecord(
             createdAt: snap.capturedAt || String(image.createdAt),
             status: image.status,
             errorMessage: image.errorMessage,
+            scratchpadPositive: snap.requested.scratchpadPositive,
+            scratchpadNegative: snap.requested.scratchpadNegative,
+            scratchpadPlacement: snap.requested.scratchpadPlacement,
         };
     }
 
@@ -167,6 +177,9 @@ export function buildInspectionRecord(
         createdAt,
         status: image?.status,
         errorMessage: image?.errorMessage,
+        scratchpadPositive: cfg.scratchpadPositive,
+        scratchpadNegative: cfg.scratchpadNegative,
+        scratchpadPlacement: cfg.scratchpadPlacement,
     };
 }
 

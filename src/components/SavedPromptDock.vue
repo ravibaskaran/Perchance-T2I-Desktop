@@ -134,6 +134,12 @@ const resolvedDiffers = computed(() => {
     return rec.resolvedPrompt.trim() !== rec.displayPrompt.trim();
 });
 
+const resolvedNegativeDiffers = computed(() => {
+    const rec = inspectedRecord.value;
+    if (!rec?.resolvedNegative) return false;
+    return rec.resolvedNegative.trim() !== rec.negativePrompt.trim();
+});
+
 const handleCopyPrompt = async () => {
     const rec = inspectedRecord.value;
     if (!rec?.displayPrompt) return;
@@ -346,6 +352,24 @@ defineExpose({
                             <span class="detail-label">Negative</span>
                             <span class="detail-value multiline">{{ inspectedRecord.negativePrompt || '(None)' }}</span>
                         </div>
+                        <div class="detail-row" v-if="inspectedRecord.scratchpadPositive">
+                            <span class="detail-label">Scratchpad (+)</span>
+                            <span class="detail-value multiline" data-testid="dock-scratchpad-positive">
+                                {{ inspectedRecord.scratchpadPositive }}
+                            </span>
+                        </div>
+                        <div class="detail-row" v-if="inspectedRecord.scratchpadNegative">
+                            <span class="detail-label">Scratchpad (-)</span>
+                            <span class="detail-value multiline" data-testid="dock-scratchpad-negative">
+                                {{ inspectedRecord.scratchpadNegative }}
+                            </span>
+                        </div>
+                        <div class="detail-row" v-if="resolvedNegativeDiffers">
+                            <span class="detail-label">Sent negative</span>
+                            <span class="detail-value multiline" data-testid="dock-resolved-negative">
+                                {{ inspectedRecord.resolvedNegative }}
+                            </span>
+                        </div>
                         <div class="detail-row">
                             <span class="detail-label">Provider</span>
                             <span class="detail-value">{{ inspectedRecord.providerLabel }}</span>
@@ -422,8 +446,8 @@ defineExpose({
     align-items: center;
     justify-content: space-between;
     gap: 0.5rem;
-    padding: 0.25rem 0.75rem;
-    min-height: 2.25rem;
+    padding: 0.2rem 0.65rem;
+    min-height: 2rem;
 }
 
 .dock-toggle {
@@ -484,8 +508,9 @@ defineExpose({
 }
 
 .prompt-scroll {
-    max-height: 4.5rem;
+    max-height: 3.25rem;
     overflow-y: auto;
+    scrollbar-width: none;
     padding: 0.45rem 0.6rem;
     background: var(--app-panel);
     border: 1px solid var(--app-border);

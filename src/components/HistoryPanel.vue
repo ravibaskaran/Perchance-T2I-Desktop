@@ -287,21 +287,22 @@ const handleUnlike = (event: MouseEvent, id: string) => {
 .history-panel {
     display: flex;
     flex-direction: column;
-    height: 11rem;
+    height: 9.25rem;
     min-height: 0;
+    flex-shrink: 0;
     transition: height 0.2s ease;
     gap: 0rem;
 }
 
 .history-panel.expanded {
-    height: 30rem;
+    height: min(22rem, 38vh);
 }
 
 .history-header {
     display: flex;
     justify-content: space-between;
     align-items: center;
-    padding: 0.5rem;
+    padding: 0.35rem 0.65rem;
     border-bottom: 1px solid var(--app-border);
     width: 100%;
 }
@@ -369,7 +370,7 @@ const handleUnlike = (event: MouseEvent, id: string) => {
     flex-direction: row;
     flex-wrap: wrap;
     gap: 0.5rem;
-    padding: 0.75rem;
+    padding: 0.5rem 0.65rem;
     overflow-y: auto;
     overflow-x: hidden;
     align-items: flex-start;
@@ -379,8 +380,8 @@ const handleUnlike = (event: MouseEvent, id: string) => {
 
 .history-item {
     position: relative;
-    width: 6.5rem;
-    height: 6.5rem;
+    width: 5.5rem;
+    height: 5.5rem;
     flex-shrink: 0;
     border-radius: 0.4rem;
     overflow: hidden;

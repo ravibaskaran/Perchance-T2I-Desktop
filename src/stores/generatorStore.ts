@@ -5,6 +5,13 @@ import { useModelsStore, isColabLocalUrl } from './modelsStore';
 import { useMossStore } from './mossStore';
 import { usePollinationsStore } from './pollinationsStore';
 import { useFreellmStore } from './freellmStore';
+import {
+    mergePromptSegment,
+    scratchpadRequestedFields,
+    useScratchpadStore,
+    type ScratchpadContextInput,
+    type ScratchpadPlacement,
+} from './scratchpadStore';
 import { MOSS_MODEL_ID, MOSS_MODEL_NAME } from '../utils/mossLogic';
 import type {
     GenerationSnapshot,
@@ -45,6 +52,45 @@ export interface GeneratedImage {
 export interface PromptGroupConfig extends Omit<GeneratorConfig, 'count' | 'seed' | 'useSeed'> {
     mode?: MossMode;
     steps?: number;
+    scratchpadPositive?: string;
+    scratchpadNegative?: string;
+    scratchpadPlacement?: ScratchpadPlacement;
+}
+
+/** Scratchpad state frozen at generate() start; all fields resolved. */
+type FrozenScratchpad = Required<ScratchpadContextInput>;
+
+/**
+ * Translate the prompt draft and the scratchpad segments together so a Vietnamese
+ * scratchpad note is not lost (or sent untranslated) when the draft is translated.
+ */
+async function translateForGeneration(
+    frozenDraft: GeneratorConfig,
+    frozenScratchpad: FrozenScratchpad
+): Promise<{
+    prompt: string;
+    negative: string;
+    scratchpad: FrozenScratchpad;
+    translatedFromLanguage?: string;
+}> {
+    if (frozenDraft.language !== 'vi') {
+        return { prompt: frozenDraft.prompt, negative: frozenDraft.negative, scratchpad: frozenScratchpad };
+    }
+
+    const { translateToEnglish } = await import('../utils/translate');
+    const [prompt, negative, positiveText, negativeText] = await Promise.all([
+        translateToEnglish(frozenDraft.prompt, 'vi'),
+        frozenDraft.negative ? translateToEnglish(frozenDraft.negative, 'vi') : Promise.resolve(frozenDraft.negative),
+        frozenScratchpad.positiveText ? translateToEnglish(frozenScratchpad.positiveText, 'vi') : Promise.resolve(''),
+        frozenScratchpad.negativeText ? translateToEnglish(frozenScratchpad.negativeText, 'vi') : Promise.resolve(''),
+    ]);
+
+    return {
+        prompt,
+        negative,
+        scratchpad: { ...frozenScratchpad, positiveText, negativeText },
+        translatedFromLanguage: 'vi',
+    };
 }
 
 export interface PromptGroup {
@@ -69,6 +115,9 @@ function getConfigHash(config: Partial<PromptGroupConfig>): string {
         language = 'en',
         mode,
         steps,
+        scratchpadPositive,
+        scratchpadNegative,
+        scratchpadPlacement,
     } = config;
     return JSON.stringify({
         provider,
@@ -82,6 +131,9 @@ function getConfigHash(config: Partial<PromptGroupConfig>): string {
         language,
         mode: provider === 'moss' ? mode : undefined,
         steps: provider === 'moss' ? steps : undefined,
+        scratchpadPositive,
+        scratchpadNegative,
+        scratchpadPlacement,
     });
 }
 
@@ -168,6 +220,9 @@ export const useGeneratorStore = defineStore('generator', {
                     language,
                     mode,
                     steps,
+                    scratchpadPositive,
+                    scratchpadNegative,
+                    scratchpadPlacement,
                 } = config;
                 group = {
                     id: crypto.randomUUID(),
@@ -183,6 +238,9 @@ export const useGeneratorStore = defineStore('generator', {
                         height,
                         language,
                         ...(provider === 'moss' ? { mode, steps } : {}),
+                        ...(scratchpadPositive ? { scratchpadPositive } : {}),
+                        ...(scratchpadNegative ? { scratchpadNegative } : {}),
+                        ...(scratchpadPlacement ? { scratchpadPlacement } : {}),
                     },
                     images: [],
                     createdAt: new Date()
@@ -398,16 +456,26 @@ export const useGeneratorStore = defineStore('generator', {
                     provider: this.config.provider || 'proxy',
                 };
 
+                // Freeze the staging scratchpad too: edits mid-flight must not leak into this batch.
+                const scratchpadStore = useScratchpadStore();
+                const frozenScratchpad: FrozenScratchpad = {
+                    positiveText: scratchpadStore.activePositiveText,
+                    negativeText: scratchpadStore.activeNegativeText,
+                    positiveEnabled: scratchpadStore.positiveEnabled,
+                    negativeEnabled: scratchpadStore.negativeEnabled,
+                    placement: scratchpadStore.placement,
+                };
+
                 if (frozenDraft.provider === 'moss') {
-                    await this.generateMoss(frozenDraft);
+                    await this.generateMoss(frozenDraft, frozenScratchpad);
                     return;
                 }
                 if (frozenDraft.provider === 'pollinations') {
-                    await this.generatePollinations(frozenDraft);
+                    await this.generatePollinations(frozenDraft, frozenScratchpad);
                     return;
                 }
                 if (frozenDraft.provider === 'freellm') {
-                    await this.generateFreeLlm(frozenDraft);
+                    await this.generateFreeLlm(frozenDraft, frozenScratchpad);
                     return;
                 }
 
@@ -418,28 +486,21 @@ export const useGeneratorStore = defineStore('generator', {
                 const cfgMultiplier = customModel?.cfgMultiplier ?? 1;
 
                 // Translate prompt if Vietnamese
-                let translatedPrompt = frozenDraft.prompt;
-                let translatedNegative = frozenDraft.negative;
-                let translatedFromLanguage: string | undefined;
-
-                if (frozenDraft.language === 'vi') {
-                    const { translateToEnglish } = await import('../utils/translate');
-                    translatedPrompt = await translateToEnglish(frozenDraft.prompt, 'vi');
-                    if (frozenDraft.negative) {
-                        translatedNegative = await translateToEnglish(frozenDraft.negative, 'vi');
-                    }
-                    translatedFromLanguage = 'vi';
-                }
+                const translation = await translateForGeneration(frozenDraft, frozenScratchpad);
+                const translatedFromLanguage = translation.translatedFromLanguage;
 
                 // Prepare config for API (translated)
                 const apiConfig: GeneratorConfig = {
                     ...frozenDraft,
-                    prompt: translatedPrompt,
-                    negative: translatedNegative
+                    prompt: translation.prompt,
+                    negative: translation.negative
                 };
 
                 // Find or create the group for this frozen config (using ORIGINAL prompt/language)
-                const group = this.findOrCreateGroup(frozenDraft);
+                const group = this.findOrCreateGroup({
+                    ...frozenDraft,
+                    ...scratchpadRequestedFields(frozenScratchpad),
+                });
                 this.selectedGroup = group;
 
                 const count = frozenDraft.count;
@@ -450,7 +511,7 @@ export const useGeneratorStore = defineStore('generator', {
                     const seed = baseSeed === -1 ? Math.floor(Math.random() * 2147483647) : baseSeed + i;
                     const perImageConfig: GeneratorConfig = { ...apiConfig, seed };
                     // Resolve style once per image (captures choose(...) randomness deterministically)
-                    const resolvedStrings = resolvePromptStrings(perImageConfig);
+                    const resolvedStrings = resolvePromptStrings(perImageConfig, translation.scratchpad);
 
                     const snapshot: GenerationSnapshot = {
                         version: 1,
@@ -469,6 +530,7 @@ export const useGeneratorStore = defineStore('generator', {
                             useSeed: frozenDraft.useSeed,
                             requestedSeed: frozenDraft.seed,
                             count: frozenDraft.count,
+                            ...scratchpadRequestedFields(frozenScratchpad),
                         },
                         resolved: {
                             prompt: resolvedStrings.prompt,
@@ -545,9 +607,16 @@ export const useGeneratorStore = defineStore('generator', {
             }
         },
 
-        async generateFreeLlm(frozenDraft: GeneratorConfig) {
+        async generateFreeLlm(frozenDraft: GeneratorConfig, frozenScratchpad: FrozenScratchpad) {
             const freellmStore = useFreellmStore();
-            const blockReason = freellmStore.getPreFlightBlockReason(frozenDraft.prompt);
+            const blockReason = freellmStore.getPreFlightBlockReason(
+                mergePromptSegment(
+                    frozenDraft.prompt,
+                    frozenScratchpad.positiveText,
+                    frozenScratchpad.positiveEnabled,
+                    frozenScratchpad.placement
+                )
+            );
             if (blockReason) {
                 throw new Error(blockReason);
             }
@@ -555,29 +624,20 @@ export const useGeneratorStore = defineStore('generator', {
             const modelId = freellmStore.effectiveModelId;
             const modelName = freellmStore.effectiveModelName;
 
-            let translatedPrompt = frozenDraft.prompt;
-            let translatedNegative = frozenDraft.negative;
-            let translatedFromLanguage: string | undefined;
-
-            if (frozenDraft.language === 'vi') {
-                const { translateToEnglish } = await import('../utils/translate');
-                translatedPrompt = await translateToEnglish(frozenDraft.prompt, 'vi');
-                if (frozenDraft.negative) {
-                    translatedNegative = await translateToEnglish(frozenDraft.negative, 'vi');
-                }
-                translatedFromLanguage = 'vi';
-            }
+            const translation = await translateForGeneration(frozenDraft, frozenScratchpad);
+            const translatedFromLanguage = translation.translatedFromLanguage;
 
             const apiConfig: GeneratorConfig = {
                 ...frozenDraft,
                 model: modelId,
-                prompt: translatedPrompt,
-                negative: translatedNegative,
+                prompt: translation.prompt,
+                negative: translation.negative,
             };
 
             const group = this.findOrCreateGroup({
                 ...frozenDraft,
                 model: modelId,
+                ...scratchpadRequestedFields(frozenScratchpad),
             });
             this.selectedGroup = group;
 
@@ -585,7 +645,7 @@ export const useGeneratorStore = defineStore('generator', {
             while (remaining > 0) {
                 const chunkCount = Math.min(4, remaining);
                 remaining -= chunkCount;
-                const resolved = resolvePromptStrings(apiConfig);
+                const resolved = resolvePromptStrings(apiConfig, translation.scratchpad);
                 const pendingIds: string[] = [];
 
                 const baseSnapshot: GenerationSnapshot = {
@@ -605,6 +665,7 @@ export const useGeneratorStore = defineStore('generator', {
                         useSeed: frozenDraft.useSeed,
                         requestedSeed: frozenDraft.seed,
                         count: frozenDraft.count,
+                        ...scratchpadRequestedFields(frozenScratchpad),
                     },
                     resolved: {
                         prompt: resolved.prompt,
@@ -684,9 +745,16 @@ export const useGeneratorStore = defineStore('generator', {
             }
         },
 
-        async generatePollinations(frozenDraft: GeneratorConfig) {
+        async generatePollinations(frozenDraft: GeneratorConfig, frozenScratchpad: FrozenScratchpad) {
             const pollinationsStore = usePollinationsStore();
-            const blockReason = pollinationsStore.getPreFlightBlockReason(frozenDraft.prompt);
+            const blockReason = pollinationsStore.getPreFlightBlockReason(
+                mergePromptSegment(
+                    frozenDraft.prompt,
+                    frozenScratchpad.positiveText,
+                    frozenScratchpad.positiveEnabled,
+                    frozenScratchpad.placement
+                )
+            );
             if (blockReason) {
                 throw new Error(blockReason);
             }
@@ -694,29 +762,20 @@ export const useGeneratorStore = defineStore('generator', {
             const modelId = pollinationsStore.effectiveModelId;
             const modelName = pollinationsStore.effectiveModelName;
 
-            let translatedPrompt = frozenDraft.prompt;
-            let translatedNegative = frozenDraft.negative;
-            let translatedFromLanguage: string | undefined;
-
-            if (frozenDraft.language === 'vi') {
-                const { translateToEnglish } = await import('../utils/translate');
-                translatedPrompt = await translateToEnglish(frozenDraft.prompt, 'vi');
-                if (frozenDraft.negative) {
-                    translatedNegative = await translateToEnglish(frozenDraft.negative, 'vi');
-                }
-                translatedFromLanguage = 'vi';
-            }
+            const translation = await translateForGeneration(frozenDraft, frozenScratchpad);
+            const translatedFromLanguage = translation.translatedFromLanguage;
 
             const apiConfig: GeneratorConfig = {
                 ...frozenDraft,
                 model: modelId,
-                prompt: translatedPrompt,
-                negative: translatedNegative,
+                prompt: translation.prompt,
+                negative: translation.negative,
             };
 
             const group = this.findOrCreateGroup({
                 ...frozenDraft,
                 model: modelId,
+                ...scratchpadRequestedFields(frozenScratchpad),
             });
             this.selectedGroup = group;
 
@@ -727,7 +786,7 @@ export const useGeneratorStore = defineStore('generator', {
                     ? frozenDraft.seed + i
                     : Math.floor(Math.random() * 2147483647);
 
-                const resolved = resolvePromptStrings(apiConfig);
+                const resolved = resolvePromptStrings(apiConfig, translation.scratchpad);
                 const snapshot: GenerationSnapshot = {
                     version: 1,
                     provider: 'pollinations',
@@ -745,6 +804,7 @@ export const useGeneratorStore = defineStore('generator', {
                         useSeed: frozenDraft.useSeed,
                         requestedSeed: frozenDraft.seed,
                         count,
+                        ...scratchpadRequestedFields(frozenScratchpad),
                     },
                     resolved: {
                         prompt: resolved.prompt,
@@ -801,9 +861,21 @@ export const useGeneratorStore = defineStore('generator', {
             }
         },
 
-        async generateMoss(frozenDraft: GeneratorConfig) {
+        async generateMoss(frozenDraft: GeneratorConfig, frozenScratchpad: FrozenScratchpad) {
             const mossStore = useMossStore();
-            const blockReason = mossStore.getPreFlightBlockReason(frozenDraft.prompt);
+            const mossPrompt = mergePromptSegment(
+                frozenDraft.prompt,
+                frozenScratchpad.positiveText,
+                frozenScratchpad.positiveEnabled,
+                frozenScratchpad.placement
+            );
+            const mossNegative = mergePromptSegment(
+                frozenDraft.negative,
+                frozenScratchpad.negativeText,
+                frozenScratchpad.negativeEnabled,
+                'append'
+            );
+            const blockReason = mossStore.getPreFlightBlockReason(mossPrompt);
             if (blockReason) {
                 throw new Error(blockReason);
             }
@@ -837,6 +909,7 @@ export const useGeneratorStore = defineStore('generator', {
                 language: 'en',
                 mode: isGeneric ? undefined : frozenMoss.mode,
                 steps: frozenMoss.steps,
+                ...scratchpadRequestedFields(frozenScratchpad),
             };
 
             const group = this.findOrCreateGroup(groupConfig);
@@ -863,10 +936,11 @@ export const useGeneratorStore = defineStore('generator', {
                     count: frozenMoss.batch,
                     mode: isGeneric ? undefined : frozenMoss.mode,
                     steps: frozenMoss.steps,
+                    ...scratchpadRequestedFields(frozenScratchpad),
                 },
                 resolved: {
-                    prompt: frozenDraft.prompt,
-                    negative: frozenDraft.negative,
+                    prompt: mossPrompt,
+                    negative: mossNegative,
                     effectiveGuidanceScale: frozenMoss.cfg,
                     effectiveSteps: frozenMoss.steps,
                     effectiveMode: isGeneric ? undefined : frozenMoss.mode,
@@ -893,8 +967,8 @@ export const useGeneratorStore = defineStore('generator', {
             try {
                 const res = await mossStore.runGeneration({
                     requestId,
-                    prompt: frozenDraft.prompt,
-                    negative: frozenDraft.negative,
+                    prompt: mossPrompt,
+                    negative: mossNegative,
                     mode: frozenMoss.mode,
                     width: frozenMoss.width,
                     height: frozenMoss.height,

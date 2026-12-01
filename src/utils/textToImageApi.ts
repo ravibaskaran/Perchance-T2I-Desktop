@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import type { GeneratorConfig } from '../stores/generatorStore';
 import { useModelsStore, type CustomModel } from '../stores/modelsStore';
+import { mergePromptSegment, useScratchpadStore, type ScratchpadContextInput } from '../stores/scratchpadStore';
 import { resolveStyle } from './styleResolver';
 import { isTauri } from './saveImage';
 
@@ -14,11 +15,50 @@ export interface GenerateImageOptions {
     };
 }
 
-export function resolvePromptStrings(config: GeneratorConfig): { prompt: string; negative: string } {
+export interface ResolvedPromptStrings {
+    prompt: string;
+    negative: string;
+    /** Merged draft + scratchpad, before the art-style template wraps it. */
+    basePrompt: string;
+    baseNegative: string;
+}
+
+function readActiveScratchpadContext(): ScratchpadContextInput | null {
+    try {
+        // Pinia may not be active in isolated unit calls; fall back to no context.
+        return useScratchpadStore();
+    } catch {
+        return null;
+    }
+}
+
+export function resolvePromptStrings(
+    config: GeneratorConfig,
+    scratchpad?: ScratchpadContextInput | null
+): ResolvedPromptStrings {
+    const context = scratchpad === undefined ? readActiveScratchpadContext() : scratchpad;
+
+    // Merge before templating so {prompt}/{negative} inside style templates get the full context.
+    const basePrompt = mergePromptSegment(
+        config.prompt,
+        context?.positiveText ?? '',
+        context?.positiveEnabled ?? true,
+        context?.placement ?? 'append'
+    );
+    const baseNegative = mergePromptSegment(
+        config.negative,
+        context?.negativeText ?? '',
+        context?.negativeEnabled ?? true,
+        'append'
+    );
+
     const style = resolveStyle(config.artStyle);
+    const effectiveConfig: GeneratorConfig = { ...config, prompt: basePrompt, negative: baseNegative };
     return {
-        prompt: style.prompt(config),
-        negative: style.negative(config),
+        prompt: style.prompt(effectiveConfig),
+        negative: style.negative(effectiveConfig),
+        basePrompt,
+        baseNegative,
     };
 }
 

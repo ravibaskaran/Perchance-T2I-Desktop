@@ -13,8 +13,11 @@
             {
                 "title": "Perchance T2I",
                 "label": "main",
-                "width": 1200,
-                "height": 800
+                "width": 1280,
+                "height": 860,
+                "minWidth": 1024,
+                "minHeight": 720,
+                "resizable": true
             }
         ],
         "security": {

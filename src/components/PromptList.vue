@@ -190,16 +190,19 @@ const truncatePrompt = (text: string, maxLen: number = 50): string => {
     display: flex;
     flex-direction: column;
     height: 100%;
-    min-height: 0;
+    min-height: 8.5rem;
+    min-width: 0;
+    overflow-x: hidden;
 }
 
 .prompt-list-header {
     display: flex;
     justify-content: space-between;
     align-items: center;
-    padding: 0.5rem;
+    padding: 0.35rem 0.65rem;
     border-bottom: 1px solid var(--app-border);
-    min-height: 2.75rem;
+    min-height: 2.25rem;
+    min-width: 0;
 }
 
 .header-main {
@@ -276,7 +279,9 @@ const truncatePrompt = (text: string, maxLen: number = 50): string => {
 .prompt-list-content {
     flex: 1;
     overflow-y: auto;
-    padding: 0.75rem;
+    overflow-x: hidden;
+    padding: 0.5rem;
+    min-width: 0;
 }
 
 .prompt-item {
