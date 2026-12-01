@@ -251,7 +251,7 @@ describe('FreeLLMAPI, headless shared Colab, and scalable provider UI', () => {
         expect(mm.find('[data-testid="settings-nav-colab"]').exists()).toBe(true);
     });
 
-    it('keeps the Colab status strip and prompt textareas compact inside the sidebar', async () => {
+    it('keeps the Colab status strip compact and prompt textareas at 3/2 rows', async () => {
         invokeMock.mockResolvedValue([2504]);
 
         const modelsStore = useModelsStore();
@@ -275,8 +275,8 @@ describe('FreeLLMAPI, headless shared Colab, and scalable provider UI', () => {
 
         const textareas = cp.findAll('textarea.prompt-input');
         expect(textareas).toHaveLength(2);
-        expect(textareas[0].attributes('rows')).toBe('2');
-        expect(textareas[1].attributes('rows')).toBe('1');
+        expect(textareas[0].attributes('rows')).toBe('3');
+        expect(textareas[1].attributes('rows')).toBe('2');
     });
 
     it('clears persisted isGenerating lock and interrupted pending images on startup and cancel', async () => {

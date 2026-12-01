@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, watch, onMounted } from 'vue';
-import { useGeneratorStore } from '../stores/generatorStore';
+import { getModelSampleImageCapability, useGeneratorStore } from '../stores/generatorStore';
 import {
     useModelsStore,
     getColabOrigin,
@@ -244,6 +244,72 @@ const modelOptions = computed(() => modelsStore.availableModels.map(m => ({
     deprecated: m.deprecated,
     sfwOnly: m.sfwOnly,
 })));
+
+// Sample images are only offered for verified image-input models (MiniMax H3 bridge, Pollinations edits).
+const sampleImageCapability = computed(() =>
+    getModelSampleImageCapability(store.config, modelsStore, pollinationsStore)
+);
+
+const sampleFolderName = computed(() => {
+    const parts = store.sampleFolderPath.split(/[\\/]+/).filter(Boolean);
+    return parts[parts.length - 1] || store.sampleFolderPath;
+});
+
+const sampleCountLabel = computed(() => {
+    const count = store.sampleFolderFiles.length;
+    return `${count} ${count === 1 ? 'img' : 'imgs'}`;
+});
+
+const sampleCapabilityLabel = computed(() => {
+    const cap = sampleImageCapability.value.maxReferenceImages;
+    return cap === 1 ? '1 ref/img' : `up to ${cap} refs`;
+});
+
+const samplePackCount = computed(() =>
+    Math.min(store.sampleFolderFiles.length, sampleImageCapability.value.maxReferenceImages)
+);
+
+const showSampleFeedMode = computed(() =>
+    sampleImageCapability.value.maxReferenceImages > 1 && store.sampleFolderFiles.length > 1
+);
+
+const sampleFeedHint = computed(() => {
+    const count = store.sampleFolderFiles.length;
+    if (showSampleFeedMode.value && store.sampleFeedMode === 'multi-ref') {
+        return `Packs ${samplePackCount.value} sample refs per edit call (/v1/images/edits)`;
+    }
+    return `Feeds 1 sample per generated image (rotates ${count} ${count === 1 ? 'file' : 'files'})`;
+});
+
+const pickSampleFolder = async () => {
+    if (!isTauri()) {
+        toast.add({
+            severity: 'info',
+            summary: 'Desktop Only',
+            detail: 'Sample folders are read by the desktop app.',
+            life: 3000,
+        });
+        return;
+    }
+    try {
+        const { open } = await import('@tauri-apps/plugin-dialog');
+        const selected = await open({
+            directory: true,
+            multiple: false,
+            title: 'Select Sample Images Folder',
+        });
+        if (typeof selected === 'string' && selected.trim()) {
+            await store.loadSampleFolder(selected);
+        }
+    } catch (e) {
+        toast.add({
+            severity: 'error',
+            summary: 'Folder Load Failed',
+            detail: e instanceof Error ? e.message : String(e),
+            life: 4000,
+        });
+    }
+};
 
 watch(
     () => store.config.model,
@@ -605,18 +671,10 @@ const formattedPreviewNegative = computed(() =>
             </div>
         </Popover>
 
-        <!-- Persistent scratchpad trigger -->
-        <button type="button" class="scratchpad-trigger" :class="{ active: scratchpadStore.hasAnyActive }"
-            :aria-pressed="scratchpadStore.isOpen" data-testid="control-scratchpad-btn"
-            title="Toggle persistent scratchpad context" @click="scratchpadStore.toggleOpen()">
-            <i class="pi pi-bookmark"></i>
-            <span>Scratchpad: {{ scratchpadStore.activeSummaryLabel }}</span>
-            <i class="pi pi-chevron-down trigger-chevron" :class="{ open: scratchpadStore.isOpen }"></i>
-        </button>
-
         <!-- Prompts -->
         <div class="prompt-row">
-            <Textarea v-model="store.config.prompt" rows="2" fluid class="prompt-input"
+            <Textarea v-model="store.config.prompt" rows="3" fluid class="prompt-input prompt-positive"
+                data-testid="positive-prompt-input"
                 :maxlength="isMossProvider ? 2000 : undefined"
                 :placeholder="!isMossProvider && store.config.language !== 'en' ? `Prompt (auto translate ${currentLanguage.label} to EN)` : 'Prompt'" />
             <div class="side-actions">
@@ -629,15 +687,56 @@ const formattedPreviewNegative = computed(() =>
 
         <!-- Negative -->
         <div class="prompt-row" :class="{ 'dimmed-field': (isMossProvider && mossCfgLocked) || isFreellmProvider }">
-            <Textarea v-model="store.config.negative" rows="1" fluid
+            <Textarea v-model="store.config.negative" rows="2" fluid class="prompt-input"
+                data-testid="negative-prompt-input"
                 :maxlength="isMossProvider ? 2000 : undefined"
-                :placeholder="isMossProvider && mossCfgLocked ? 'Negative (ignored in Draft/Fast mode)' : isFreellmProvider ? 'Negative (ignored by FreeLLMAPI)' : 'Negative'"
-                class="prompt-input" />
+                :placeholder="isMossProvider && mossCfgLocked ? 'Negative (ignored in Draft/Fast mode)' : isFreellmProvider ? 'Negative (ignored by FreeLLMAPI)' : 'Negative'" />
             <div class="side-actions">
                 <Button icon="pi pi-expand" severity="secondary" size="small" v-tooltip.top="'Expand'"
                     @click="openPromptDialog('negative')" class="action-btn" />
                 <Button v-if="store.config.negative" icon="pi pi-times" severity="secondary" text size="small"
                     class="action-btn clear-btn" @click="store.config.negative = ''" />
+            </div>
+        </div>
+
+        <!-- Sample images folder: shown only for models that accept reference images -->
+        <div v-if="sampleImageCapability.supported" class="sample-block" data-testid="sample-folder-control">
+            <div class="sample-line">
+                <Button icon="pi pi-folder-open" severity="secondary" text size="small" class="sample-icon-btn"
+                    aria-label="Select sample images folder" v-tooltip.top="'Select a folder of reference images'"
+                    :loading="store.sampleFolderLoading" data-testid="sample-folder-pick-btn"
+                    @click="pickSampleFolder" />
+                <span class="sample-summary" :class="{ empty: !store.sampleFolderPath }"
+                    :title="store.sampleFolderPath || 'No folder selected'" data-testid="sample-folder-summary">
+                    <template v-if="store.sampleFolderPath">
+                        <span class="sample-name">{{ sampleFolderName }}</span>
+                        <span class="sample-count tabular" data-testid="sample-folder-count">{{ sampleCountLabel }}</span>
+                    </template>
+                    <template v-else>Sample Folder (Optional)</template>
+                </span>
+                <span class="sample-cap tabular" data-testid="sample-folder-cap-badge">{{ sampleCapabilityLabel }}</span>
+                <Button v-if="store.sampleFolderPath" icon="pi pi-times" severity="secondary" text size="small"
+                    class="sample-icon-btn clear-btn" aria-label="Clear sample folder"
+                    v-tooltip.top="'Clear sample folder'" data-testid="sample-folder-clear-btn"
+                    @click="store.clearSampleFolder()" />
+            </div>
+
+            <div v-if="store.sampleFolderFiles.length > 0" class="sample-sub">
+                <div v-if="showSampleFeedMode" class="sample-segmented" role="group" aria-label="Sample feed mode"
+                    data-testid="sample-feed-mode">
+                    <button type="button" :class="{ active: store.sampleFeedMode === 'round-robin' }"
+                        :aria-pressed="store.sampleFeedMode === 'round-robin'"
+                        @click="store.setSampleFeedMode('round-robin')">Rotate (1/img)</button>
+                    <button type="button" :class="{ active: store.sampleFeedMode === 'multi-ref' }"
+                        :aria-pressed="store.sampleFeedMode === 'multi-ref'"
+                        @click="store.setSampleFeedMode('multi-ref')">Pack ({{ samplePackCount }}/call)</button>
+                </div>
+                <span class="sample-hint" data-testid="sample-folder-feed-hint">{{ sampleFeedHint }}</span>
+            </div>
+
+            <div v-if="store.sampleFolderError" class="sample-error" role="alert"
+                data-testid="sample-folder-error">
+                {{ store.sampleFolderError }}
             </div>
         </div>
 
@@ -931,13 +1030,19 @@ const formattedPreviewNegative = computed(() =>
 .prompt-input {
     flex: 1;
     min-width: 0;
-    max-height: 3.4rem;
+    /* 2 rows at 0.8rem/1.3 with 0.35rem padding and a 1px border */
+    max-height: 3rem;
     overflow-y: auto;
     scrollbar-width: none;
     resize: none !important;
     font-size: 0.8rem;
     line-height: 1.3;
     padding: 0.35rem 0.5rem;
+}
+
+/* Positive prompt breathes at 3 rows; negative stays a 2-row strip. */
+.prompt-input.prompt-positive {
+    max-height: 4rem;
 }
 
 .prompt-input::-webkit-scrollbar {
@@ -1187,41 +1292,131 @@ const formattedPreviewNegative = computed(() =>
     box-shadow: inset 0 0 0 1px var(--app-accent-border);
 }
 
-.scratchpad-trigger {
+/* Sample images folder: capability-gated reference feed */
+.sample-block {
+    display: flex;
+    flex-direction: column;
+    gap: 0.22rem;
+    min-width: 0;
+    padding: 0.28rem 0.4rem;
+    border: 1px solid var(--app-border);
+    border-radius: 6px;
+    background: var(--app-panel);
+}
+
+.sample-line {
     display: flex;
     align-items: center;
     gap: 0.35rem;
-    width: 100%;
     min-width: 0;
-    padding: 0.2rem 0.45rem;
-    border-radius: 6px;
-    border: 1px solid var(--app-border);
-    background: var(--app-panel);
+}
+
+.sample-icon-btn {
+    width: 1.6rem !important;
+    height: 1.35rem !important;
+    min-width: 0 !important;
+    padding: 0 !important;
+    flex-shrink: 0;
+}
+
+.sample-summary {
+    display: flex;
+    align-items: center;
+    gap: 0.3rem;
+    flex: 1;
+    min-width: 0;
+    font-size: 0.72rem;
     color: var(--app-text-muted);
-    font-size: 0.7rem;
-    cursor: pointer;
-    text-align: left;
+    white-space: nowrap;
+    overflow: hidden;
 }
 
-.scratchpad-trigger:hover {
-    background: var(--app-hover);
+.sample-summary.empty {
+    opacity: 0.8;
 }
 
-.scratchpad-trigger.active {
-    border-color: var(--app-accent-border);
+.sample-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.sample-count {
+    flex-shrink: 0;
+    padding: 0 0.3rem;
+    border-radius: 999px;
+    border: 1px solid var(--app-border);
+    background: var(--app-elevated);
+    font-size: 0.62rem;
+    font-weight: 700;
+    color: var(--app-text-muted);
+}
+
+.sample-cap {
+    flex-shrink: 0;
+    padding: 0.05rem 0.34rem;
+    border-radius: 999px;
+    border: 1px solid var(--app-accent-border);
     background: var(--app-accent-soft);
+    font-size: 0.6rem;
+    font-weight: 700;
+    letter-spacing: 0.02em;
     color: var(--app-accent);
+    white-space: nowrap;
+}
+
+.sample-sub {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.3rem 0.4rem;
+    min-width: 0;
+}
+
+.sample-segmented {
+    display: inline-flex;
+    flex-shrink: 0;
+    border: 1px solid var(--app-border);
+    border-radius: 6px;
+    overflow: hidden;
+}
+
+.sample-segmented button {
+    padding: 0.1rem 0.4rem;
+    border: none;
+    background: transparent;
+    color: var(--app-text-muted);
+    font-size: 0.63rem;
+    cursor: pointer;
+}
+
+.sample-segmented button:hover {
+    background: var(--app-hover);
+    color: var(--app-text);
+}
+
+.sample-segmented button.active {
+    background: var(--app-accent);
+    color: var(--app-accent-fg);
     font-weight: 600;
 }
 
-.scratchpad-trigger .trigger-chevron {
-    margin-left: auto;
-    font-size: 0.6rem;
-    transition: transform 0.15s;
+.sample-hint {
+    min-width: 0;
+    font-size: 0.64rem;
+    line-height: 1.25;
+    color: var(--app-text-muted);
 }
 
-.scratchpad-trigger .trigger-chevron.open {
-    transform: rotate(180deg);
+.sample-error {
+    font-size: 0.68rem;
+    line-height: 1.3;
+    color: var(--p-red-400);
+    background: color-mix(in srgb, var(--p-red-500), transparent 90%);
+    border: 1px solid color-mix(in srgb, var(--p-red-500), transparent 70%);
+    border-radius: 6px;
+    padding: 0.25rem 0.4rem;
 }
 
 .provider-block {

@@ -25,7 +25,7 @@ Vocabulary used below:
 
 ## 2. UI placement and zero-scrollbar ergonomics
 
-Two entry points, one source of truth (`scratchpadStore`):
+One trigger and one source of truth (`scratchpadStore`):
 
 1. **Header pill** in `App.vue`, next to the workspace mode switcher:
    `Scratchpad: Pos+Neg` / `Scratchpad: Pos` / `Scratchpad: Neg` / `Scratchpad: Off`.
@@ -41,8 +41,9 @@ Two entry points, one source of truth (`scratchpadStore`):
      never grows a scrollbar.
    - Closed: nothing rendered (`v-if="isOpen"`). The App header pill doubles as the collapsed
      affordance (summary label + accent state), so closing the tray costs no vertical space.
-   - `ControlPanel.vue` also gets a compact `Scratchpad: <label>` trigger above the prompt
-     textarea that calls `toggleOpen()`, so the tray is reachable from where prompts are edited.
+   - `ControlPanel.vue` has **no** scratchpad trigger: the App header pill is the single
+     affordance. The scratchpad store is still read there for `getEffectivePrompt` (pre-flight
+     checks) and for the `Edit Prompt & Preview` dialog's token highlighting.
    - The Edit Prompt & Preview dialog renders `resolvePromptStrings(store.config)` and highlights
      draft tokens (`.highlight`) apart from scratchpad tokens (`.highlight-scratchpad`), so the
      user can see exactly which part of the final prompt came from the tray.
@@ -211,7 +212,7 @@ available in the session snapshot.
 
 1. **Slice 1 (done)**: design note, `scratchpadStore`, `resolvePromptStrings` merge,
    `persistencePlugin`, snapshot + PNG metadata fields, provider pipeline wiring, tests.
-2. **Slice 2 (done)**: `ScratchpadPanel.vue`, header pill, `ControlPanel` affordance, inspector
+2. **Slice 2 (done)**: `ScratchpadPanel.vue`, header pill (the only trigger), inspector
    scratchpad display.
 3. **Slice 3 (partial)**: badge states and ARIA labels ship with the panel; keyboard shortcuts
    and an open/close animation are not implemented. Phase 3 QA results are in Section 10.

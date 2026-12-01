@@ -1,5 +1,11 @@
 import { defineStore } from 'pinia';
-import { generateImage, getEndpointLabel, resolvePromptStrings } from '../utils/textToImageApi';
+import { invoke } from '@tauri-apps/api/core';
+import {
+    generateImage,
+    getEndpointLabel,
+    isColabMiniMaxModel,
+    resolvePromptStrings,
+} from '../utils/textToImageApi';
 import { saveToCache, loadFromCache, deleteFromCache } from '../utils/imageCache';
 import { useModelsStore, isColabLocalUrl } from './modelsStore';
 import { useMossStore } from './mossStore';
@@ -59,6 +65,101 @@ export interface PromptGroupConfig extends Omit<GeneratorConfig, 'count' | 'seed
 
 /** Scratchpad state frozen at generate() start; all fields resolved. */
 type FrozenScratchpad = Required<ScratchpadContextInput>;
+
+export interface SampleFolderFileEntry {
+    path: string;
+    fileName: string;
+    mimeType: string;
+    sizeBytes: number;
+    base64?: string;
+}
+
+export type SampleFeedMode = 'round-robin' | 'multi-ref';
+
+export interface ModelSampleImageCapability {
+    supported: boolean;
+    maxReferenceImages: number;
+    provider: 'proxy' | 'pollinations' | null;
+    modelId: string;
+}
+
+/** Sample folder state frozen at generate() start. */
+type FrozenSampleFeed = {
+    folderPath: string;
+    files: SampleFolderFileEntry[];
+    mode: SampleFeedMode;
+};
+
+/** Which provider path (if any) can consume reference images for this config. */
+export function getModelSampleImageCapability(
+    config: Pick<GeneratorConfig, 'provider' | 'model'>,
+    modelsStore?: ReturnType<typeof useModelsStore>,
+    pollinationsStore?: ReturnType<typeof usePollinationsStore>
+): ModelSampleImageCapability {
+    const unsupported: ModelSampleImageCapability = {
+        supported: false,
+        maxReferenceImages: 0,
+        provider: null,
+        modelId: config.model,
+    };
+
+    const provider = config.provider || 'proxy';
+    if (provider === 'proxy') {
+        const customModel = modelsStore?.getCustomModelById(config.model) ?? null;
+        if (isColabMiniMaxModel(config.model, customModel)) {
+            return { supported: true, maxReferenceImages: 1, provider: 'proxy', modelId: config.model };
+        }
+        return unsupported;
+    }
+    if (provider === 'pollinations') {
+        if (!pollinationsStore?.supportsImageInput) return unsupported;
+        return {
+            supported: true,
+            maxReferenceImages: pollinationsStore.maxReferenceImages,
+            provider: 'pollinations',
+            modelId: pollinationsStore.effectiveModelId,
+        };
+    }
+    return unsupported;
+}
+
+/**
+ * Pick the reference images for one batch item. Round-robin feeds one file per image;
+ * multi-ref packs up to maxReferenceImages per image and slides the window across batches.
+ */
+export function selectSampleFilesForBatchItem<T>(
+    files: T[],
+    batchIndex: number,
+    maxReferenceImages: number,
+    mode: SampleFeedMode
+): T[] {
+    if (!files.length || maxReferenceImages <= 0) return [];
+    const total = files.length;
+    if (maxReferenceImages === 1 || mode === 'round-robin') {
+        return [files[((batchIndex % total) + total) % total]];
+    }
+    const cap = Math.min(total, maxReferenceImages);
+    const start = (((batchIndex * cap) % total) + total) % total;
+    return Array.from({ length: cap }, (_, offset) => files[(start + offset) % total]);
+}
+
+async function resolveSampleBase64(entry: SampleFolderFileEntry): Promise<string> {
+    const cached = entry.base64?.trim();
+    if (cached) return cached;
+    return await invoke<string>('read_local_file_base64', { path: entry.path });
+}
+
+function freezeSampleFeed(source: {
+    sampleFolderPath: string;
+    sampleFolderFiles: SampleFolderFileEntry[];
+    sampleFeedMode: SampleFeedMode;
+}): FrozenSampleFeed {
+    return {
+        folderPath: source.sampleFolderPath,
+        files: [...source.sampleFolderFiles],
+        mode: source.sampleFeedMode,
+    };
+}
 
 /**
  * Translate the prompt draft and the scratchpad segments together so a Vietnamese
@@ -160,6 +261,12 @@ export const useGeneratorStore = defineStore('generator', {
         isGenerating: false,
         lastGenerationError: '',
         stripMetadataOnExport: false,
+        // Sample folder reference-image feed (transient: never persisted)
+        sampleFolderPath: '' as string,
+        sampleFolderFiles: [] as SampleFolderFileEntry[],
+        sampleFeedMode: 'round-robin' as SampleFeedMode,
+        sampleFolderLoading: false as boolean,
+        sampleFolderError: '' as string,
     }),
     getters: {
         currentSessionGroups: (state): PromptGroup[] => {
@@ -199,6 +306,43 @@ export const useGeneratorStore = defineStore('generator', {
 
         updateConfig(newConfig: Partial<GeneratorConfig>) {
             this.config = { ...this.config, ...newConfig };
+        },
+
+        async loadSampleFolder(folderPath: string) {
+            const trimmed = folderPath.trim();
+            if (!trimmed) {
+                this.sampleFolderError = 'Choose a sample folder first.';
+                return;
+            }
+            this.sampleFolderLoading = true;
+            this.sampleFolderError = '';
+            try {
+                const entries = await invoke<SampleFolderFileEntry[]>('list_sample_folder_images', {
+                    folderPath: trimmed,
+                    includeBase64: false,
+                });
+                this.sampleFolderPath = trimmed;
+                this.sampleFolderFiles = Array.isArray(entries) ? entries : [];
+                this.sampleFolderError = this.sampleFolderFiles.length === 0
+                    ? 'No supported images (.png, .jpg, .jpeg, .webp) found in folder.'
+                    : '';
+            } catch (e) {
+                this.sampleFolderPath = trimmed;
+                this.sampleFolderFiles = [];
+                this.sampleFolderError = e instanceof Error ? e.message : String(e);
+            } finally {
+                this.sampleFolderLoading = false;
+            }
+        },
+
+        clearSampleFolder() {
+            this.sampleFolderPath = '';
+            this.sampleFolderFiles = [];
+            this.sampleFolderError = '';
+        },
+
+        setSampleFeedMode(mode: SampleFeedMode) {
+            this.sampleFeedMode = mode;
         },
 
         findOrCreateGroup(config: PromptGroupConfig): PromptGroup {
@@ -466,12 +610,15 @@ export const useGeneratorStore = defineStore('generator', {
                     placement: scratchpadStore.placement,
                 };
 
+                // Reference-image feed frozen for this batch (folder state can change mid-flight).
+                const frozenSample = freezeSampleFeed(this);
+
                 if (frozenDraft.provider === 'moss') {
                     await this.generateMoss(frozenDraft, frozenScratchpad);
                     return;
                 }
                 if (frozenDraft.provider === 'pollinations') {
-                    await this.generatePollinations(frozenDraft, frozenScratchpad);
+                    await this.generatePollinations(frozenDraft, frozenScratchpad, frozenSample);
                     return;
                 }
                 if (frozenDraft.provider === 'freellm') {
@@ -484,6 +631,7 @@ export const useGeneratorStore = defineStore('generator', {
                 const modelName = modelsStore.getModelName(frozenDraft.model);
                 const endpointLabel = getEndpointLabel(frozenDraft.model);
                 const cfgMultiplier = customModel?.cfgMultiplier ?? 1;
+                const sampleCapability = getModelSampleImageCapability(frozenDraft, modelsStore);
 
                 // Translate prompt if Vietnamese
                 const translation = await translateForGeneration(frozenDraft, frozenScratchpad);
@@ -512,6 +660,14 @@ export const useGeneratorStore = defineStore('generator', {
                     const perImageConfig: GeneratorConfig = { ...apiConfig, seed };
                     // Resolve style once per image (captures choose(...) randomness deterministically)
                     const resolvedStrings = resolvePromptStrings(perImageConfig, translation.scratchpad);
+                    const selectedSamples = sampleCapability.supported
+                        ? selectSampleFilesForBatchItem(
+                              frozenSample.files,
+                              i,
+                              sampleCapability.maxReferenceImages,
+                              frozenSample.mode
+                          )
+                        : [];
 
                     const snapshot: GenerationSnapshot = {
                         version: 1,
@@ -531,6 +687,12 @@ export const useGeneratorStore = defineStore('generator', {
                             requestedSeed: frozenDraft.seed,
                             count: frozenDraft.count,
                             ...scratchpadRequestedFields(frozenScratchpad),
+                            ...(selectedSamples.length > 0
+                                ? {
+                                      sampleFolderPath: frozenSample.folderPath,
+                                      sampleFileNames: selectedSamples.map((entry) => entry.fileName),
+                                  }
+                                : {}),
                         },
                         resolved: {
                             prompt: resolvedStrings.prompt,
@@ -557,9 +719,13 @@ export const useGeneratorStore = defineStore('generator', {
 
                     tasks.push(async () => {
                         try {
+                            const referenceImageBase64 = selectedSamples.length > 0
+                                ? await resolveSampleBase64(selectedSamples[0])
+                                : undefined;
                             const blob = await generateImage(perImageConfig, {
                                 throwOnError: true,
                                 preResolved: resolvedStrings,
+                                referenceImageBase64,
                             });
                             if (blob) {
                                 await saveToCache(tempId, blob);
@@ -745,7 +911,11 @@ export const useGeneratorStore = defineStore('generator', {
             }
         },
 
-        async generatePollinations(frozenDraft: GeneratorConfig, frozenScratchpad: FrozenScratchpad) {
+        async generatePollinations(
+            frozenDraft: GeneratorConfig,
+            frozenScratchpad: FrozenScratchpad,
+            frozenSample: FrozenSampleFeed
+        ) {
             const pollinationsStore = usePollinationsStore();
             const blockReason = pollinationsStore.getPreFlightBlockReason(
                 mergePromptSegment(
@@ -761,6 +931,11 @@ export const useGeneratorStore = defineStore('generator', {
 
             const modelId = pollinationsStore.effectiveModelId;
             const modelName = pollinationsStore.effectiveModelName;
+            const sampleCapability = getModelSampleImageCapability(
+                { provider: 'pollinations', model: modelId },
+                undefined,
+                pollinationsStore
+            );
 
             const translation = await translateForGeneration(frozenDraft, frozenScratchpad);
             const translatedFromLanguage = translation.translatedFromLanguage;
@@ -787,6 +962,14 @@ export const useGeneratorStore = defineStore('generator', {
                     : Math.floor(Math.random() * 2147483647);
 
                 const resolved = resolvePromptStrings(apiConfig, translation.scratchpad);
+                const selectedSamples = sampleCapability.supported
+                    ? selectSampleFilesForBatchItem(
+                          frozenSample.files,
+                          i,
+                          sampleCapability.maxReferenceImages,
+                          frozenSample.mode
+                      )
+                    : [];
                 const snapshot: GenerationSnapshot = {
                     version: 1,
                     provider: 'pollinations',
@@ -805,6 +988,12 @@ export const useGeneratorStore = defineStore('generator', {
                         requestedSeed: frozenDraft.seed,
                         count,
                         ...scratchpadRequestedFields(frozenScratchpad),
+                        ...(selectedSamples.length > 0
+                            ? {
+                                  sampleFolderPath: frozenSample.folderPath,
+                                  sampleFileNames: selectedSamples.map((entry) => entry.fileName),
+                              }
+                            : {}),
                     },
                     resolved: {
                         prompt: resolved.prompt,
@@ -828,12 +1017,25 @@ export const useGeneratorStore = defineStore('generator', {
                 });
 
                 try {
+                    const referenceImages = selectedSamples.length > 0
+                        ? await Promise.all(
+                              selectedSamples.map(async (entry) =>
+                                  `data:${entry.mimeType || 'image/png'};base64,${await resolveSampleBase64(entry)}`
+                              )
+                          )
+                        : undefined;
                     const res = await pollinationsStore.runGeneration({
                         prompt: resolved.prompt,
                         negativePrompt: resolved.negative,
                         width: frozenDraft.width,
                         height: frozenDraft.height,
                         seed: reqSeed,
+                        ...(referenceImages
+                            ? {
+                                  referenceImages,
+                                  maxReferenceImages: sampleCapability.maxReferenceImages,
+                              }
+                            : {}),
                     });
                     const binary = atob(res.base64);
                     const bytes = new Uint8Array(binary.length);

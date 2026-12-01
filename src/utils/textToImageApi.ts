@@ -13,6 +13,8 @@ export interface GenerateImageOptions {
         prompt: string;
         negative: string;
     };
+    /** Raw base64 (or data URL) reference image; only used by Colab MiniMax H3 image-to-image. */
+    referenceImageBase64?: string;
 }
 
 export interface ResolvedPromptStrings {
@@ -60,6 +62,12 @@ export function resolvePromptStrings(
         basePrompt,
         baseNegative,
     };
+}
+
+/** True only for the MiniMax H3 Colab bridge, the one endpoint that accepts reference_image_b64. */
+export function isColabMiniMaxModel(modelId: string, customModel?: CustomModel | null): boolean {
+    if (modelId === 'colab-minimax-h3-image') return true;
+    return Boolean(customModel?.url && /:2506\/api\/generate\b/i.test(customModel.url));
 }
 
 export function getEndpointLabel(modelId: string): string {
@@ -628,7 +636,8 @@ async function generateWithCustomModel(
     customModel: CustomModel,
     config: GeneratorConfig,
     prompt: string,
-    negative: string
+    negative: string,
+    referenceImageBase64?: string
 ): Promise<Blob> {
     const placeholders = buildPlaceholderMap(config, prompt, negative, customModel.cfgMultiplier ?? 1);
     const url = replacePlaceholders(customModel.url, placeholders, 'url');
@@ -636,14 +645,29 @@ async function generateWithCustomModel(
     const headers = parseHeaders(customModel.headers || '', placeholders);
 
     let body: string | undefined;
+    let isJsonTemplate = false;
     if (method !== 'GET' && method !== 'HEAD' && customModel.payload.trim()) {
         const rawPayload = customModel.payload.trim();
-        const isJsonTemplate = rawPayload.startsWith('{') || rawPayload.startsWith('[');
+        isJsonTemplate = rawPayload.startsWith('{') || rawPayload.startsWith('[');
         body = replacePlaceholders(customModel.payload, placeholders, isJsonTemplate ? 'json' : 'plain');
 
         const hasContentType = Object.keys(headers).some(k => k.toLowerCase() === 'content-type');
         if (!hasContentType && isJsonTemplate) {
             headers['Content-Type'] = 'application/json';
+        }
+    }
+
+    // Image-to-image: only the MiniMax H3 Colab bridge accepts reference_image_b64.
+    const cleanReference = (referenceImageBase64 ?? '').trim();
+    if (cleanReference && body && isJsonTemplate && isColabMiniMaxModel(config.model, customModel)) {
+        try {
+            const parsedObj = JSON.parse(body);
+            if (parsedObj && typeof parsedObj === 'object' && !Array.isArray(parsedObj)) {
+                parsedObj.reference_image_b64 = cleanReference.replace(/^data:[^;]+;base64,/i, '');
+                body = JSON.stringify(parsedObj);
+            }
+        } catch {
+            // Leave the text-only payload untouched when the template is not valid JSON.
         }
     }
 
@@ -798,7 +822,13 @@ export const generateImage = async (
 
     try {
         if (customModel) {
-            return await generateWithCustomModel(customModel, config, prompt, negative);
+            return await generateWithCustomModel(
+                customModel,
+                config,
+                prompt,
+                negative,
+                options?.referenceImageBase64
+            );
         }
         return await generateWithBuiltInModel(config, prompt, negative);
     } catch (error: any) {

@@ -459,6 +459,96 @@ async fn read_local_file_base64(path: String) -> Result<String, String> {
     Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
 }
 
+pub const MAX_SAMPLE_FOLDER_IMAGES: usize = 64;
+pub const MAX_SAMPLE_IMAGE_BYTES: u64 = 16 * 1024 * 1024;
+
+/// One reference image discovered in a user-picked sample folder.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SampleFolderImageEntry {
+    pub path: String,
+    pub file_name: String,
+    pub mime_type: String,
+    pub size_bytes: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base64: Option<String>,
+}
+
+fn sample_image_mime_type(path: &Path) -> Option<&'static str> {
+    match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "webp" => Some("image/webp"),
+        _ => None,
+    }
+}
+
+fn list_sample_folder_images_blocking(
+    folder_path: &str,
+    include_base64: bool,
+) -> Result<Vec<SampleFolderImageEntry>, String> {
+    let trimmed = folder_path.trim();
+    if trimmed.is_empty() {
+        return Err("Sample folder path cannot be empty.".to_string());
+    }
+    let dir = Path::new(trimmed);
+    if !dir.is_dir() {
+        return Err(format!("Sample folder not found: '{}'", dir.display()));
+    }
+
+    let mut candidates: Vec<(String, PathBuf, &'static str, u64)> = Vec::new();
+    let entries = fs::read_dir(dir)
+        .map_err(|e| format!("Failed to read sample folder '{}': {e}", dir.display()))?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let Some(mime_type) = sample_image_mime_type(&path) else {
+            continue;
+        };
+        let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let size_bytes = entry.metadata().map(|m| m.len()).unwrap_or(0);
+        if size_bytes == 0 || size_bytes > MAX_SAMPLE_IMAGE_BYTES {
+            continue;
+        }
+        candidates.push((file_name.to_string(), path, mime_type, size_bytes));
+    }
+
+    candidates.sort_by(|a, b| (a.0.to_lowercase(), &a.0).cmp(&(b.0.to_lowercase(), &b.0)));
+    candidates.truncate(MAX_SAMPLE_FOLDER_IMAGES);
+
+    let mut out = Vec::with_capacity(candidates.len());
+    for (file_name, path, mime_type, size_bytes) in candidates {
+        let base64 = if include_base64 {
+            let bytes = fs::read(&path)
+                .map_err(|e| format!("Failed to read sample image '{}': {e}", path.display()))?;
+            Some(base64::engine::general_purpose::STANDARD.encode(bytes))
+        } else {
+            None
+        };
+        out.push(SampleFolderImageEntry {
+            path: path.to_string_lossy().to_string(),
+            file_name,
+            mime_type: mime_type.to_string(),
+            size_bytes,
+            base64,
+        });
+    }
+    Ok(out)
+}
+
+/// List supported sample images in a folder. Base64 is opt-in so a folder scan stays instant.
+#[tauri::command]
+async fn list_sample_folder_images(
+    folder_path: String,
+    include_base64: Option<bool>,
+) -> Result<Vec<SampleFolderImageEntry>, String> {
+    list_sample_folder_images_blocking(&folder_path, include_base64.unwrap_or(false))
+}
+
 #[tauri::command]
 async fn launch_colab_server(repo_path: String, script_name: String) -> Result<String, String> {
     let allowed = [
@@ -522,6 +612,7 @@ pub fn run() {
             get_realesrgan_gpus,
             custom_http_request,
             read_local_file_base64,
+            list_sample_folder_images,
             launch_colab_server,
             colab::colab_start_server,
             colab::colab_stop_server,
@@ -550,4 +641,99 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            let stamp = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|v| v.as_nanos())
+                .unwrap_or(0);
+            let dir = std::env::temp_dir().join(format!("perchance-sample-{label}-{stamp}"));
+            fs::create_dir_all(&dir).expect("create temp dir");
+            TempDir(dir)
+        }
+
+        fn write(&self, name: &str, bytes: &[u8]) -> PathBuf {
+            let path = self.0.join(name);
+            fs::write(&path, bytes).expect("write temp file");
+            path
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn lists_sample_images_sorted_with_supported_extensions_only() {
+        let dir = TempDir::new("sorted");
+        dir.write("zeta.webp", b"webp-bytes");
+        dir.write("Alpha.PNG", b"png-bytes");
+        dir.write("beta.jpg", b"jpg-bytes");
+        dir.write("gamma.jpeG", b"jpeg-bytes");
+        dir.write("readme.txt", b"not an image");
+        dir.write("empty.png", b"");
+        fs::create_dir_all(dir.path().join("nested.png")).expect("create nested dir");
+
+        let entries = list_sample_folder_images_blocking(&dir.path().to_string_lossy(), false)
+            .expect("listing succeeds");
+
+        let names: Vec<&str> = entries.iter().map(|e| e.file_name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec!["Alpha.PNG", "beta.jpg", "gamma.jpeG", "zeta.webp"],
+            "case-insensitive name order, empty and non-image files skipped"
+        );
+
+        let mimes: Vec<&str> = entries.iter().map(|e| e.mime_type.as_str()).collect();
+        assert_eq!(
+            mimes,
+            vec!["image/png", "image/jpeg", "image/jpeg", "image/webp"]
+        );
+
+        assert_eq!(entries[0].size_bytes, b"png-bytes".len() as u64);
+        assert!(entries[0].path.ends_with("Alpha.PNG"));
+        assert!(entries.iter().all(|e| e.base64.is_none()));
+    }
+
+    #[test]
+    fn sample_images_carry_base64_only_when_requested() {
+        let dir = TempDir::new("base64");
+        dir.write("one.png", b"one-bytes");
+
+        let without = list_sample_folder_images_blocking(&dir.path().to_string_lossy(), false)
+            .expect("listing succeeds");
+        assert!(without[0].base64.is_none());
+
+        let with = list_sample_folder_images_blocking(&dir.path().to_string_lossy(), true)
+            .expect("listing succeeds");
+        let expected = base64::engine::general_purpose::STANDARD.encode(b"one-bytes");
+        assert_eq!(with[0].base64.as_deref(), Some(expected.as_str()));
+    }
+
+    #[test]
+    fn rejects_missing_or_empty_sample_folder() {
+        let dir = TempDir::new("missing");
+        let missing = dir.path().join("does-not-exist");
+        let err = list_sample_folder_images_blocking(&missing.to_string_lossy(), false)
+            .expect_err("missing directory must fail");
+        assert!(err.contains("Sample folder not found"), "unexpected: {err}");
+
+        let err = list_sample_folder_images_blocking("   ", false)
+            .expect_err("blank path must fail");
+        assert!(err.contains("cannot be empty"), "unexpected: {err}");
+    }
 }

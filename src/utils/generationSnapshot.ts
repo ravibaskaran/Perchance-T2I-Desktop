@@ -27,6 +27,9 @@ export interface GenerationSnapshot {
         scratchpadPositive?: string;
         scratchpadNegative?: string;
         scratchpadPlacement?: ScratchpadPlacement;
+        /** Sample folder used as reference-image feed for this image, if any. */
+        sampleFolderPath?: string;
+        sampleFileNames?: string[];
     };
     resolved: {
         prompt: string;
@@ -67,6 +70,8 @@ export interface InspectedRecord {
     scratchpadPositive?: string;
     scratchpadNegative?: string;
     scratchpadPlacement?: ScratchpadPlacement;
+    sampleFolderPath?: string;
+    sampleFileNames?: string[];
 }
 
 export interface RestoreCompatibility {
@@ -144,6 +149,8 @@ export function buildInspectionRecord(
             scratchpadPositive: snap.requested.scratchpadPositive,
             scratchpadNegative: snap.requested.scratchpadNegative,
             scratchpadPlacement: snap.requested.scratchpadPlacement,
+            sampleFolderPath: snap.requested.sampleFolderPath,
+            sampleFileNames: snap.requested.sampleFileNames,
         };
     }
 

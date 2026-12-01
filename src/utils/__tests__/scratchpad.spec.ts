@@ -706,6 +706,13 @@ describe('Phase 2: persistent scratchpad UI', () => {
         // Positive scratchpad alone satisfies the prompt gate.
         expect(panel.find('[data-testid="freellm-block-banner"]').exists()).toBe(false);
 
+        // Prompt rows are comfortable again and the ControlPanel no longer duplicates the
+        // scratchpad trigger (the App header pill is the single affordance).
+        expect(panel.get('[data-testid="positive-prompt-input"]').attributes('rows')).toBe('3');
+        expect(panel.get('[data-testid="negative-prompt-input"]').attributes('rows')).toBe('2');
+        expect(panel.find('[data-testid="control-scratchpad-btn"]').exists()).toBe(false);
+        expect(panel.find('.scratchpad-trigger').exists()).toBe(false);
+
         scratchpad.positiveText = '';
         await nextTick();
         expect(panel.get('[data-testid="freellm-block-banner"]').text()).toContain('Prompt cannot be empty');
@@ -714,9 +721,6 @@ describe('Phase 2: persistent scratchpad UI', () => {
         scratchpad.positiveText = 'golden hour';
         store.config.prompt = 'portrait';
         await nextTick();
-
-        await panel.get('[data-testid="control-scratchpad-btn"]').trigger('click');
-        expect(scratchpad.isOpen).toBe(true);
 
         await panel.get('[data-testid="expand-prompt-btn"]').trigger('click');
         await flushPromises();

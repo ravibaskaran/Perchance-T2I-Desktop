@@ -16,7 +16,16 @@ export function localStoragePlugin(context: PiniaPluginContext) {
 
     // Transient runtime keys that must never survive app restarts
     const transientKeysByStore: Record<string, string[]> = {
-        generator: ['isGenerating', 'lastGenerationError', 'currentSessionId'],
+        generator: [
+            'isGenerating',
+            'lastGenerationError',
+            'currentSessionId',
+            'sampleFolderPath',
+            'sampleFolderFiles',
+            'sampleFeedMode',
+            'sampleFolderLoading',
+            'sampleFolderError',
+        ],
         theme: ['systemPrefersDark'],
         models: [
             'colabHealth',

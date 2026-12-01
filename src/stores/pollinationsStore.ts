@@ -7,6 +7,8 @@ export interface PollinationsModelOption {
     id: string;
     name: string;
     description?: string | null;
+    supportsImageInput?: boolean;
+    maxReferenceImages?: number | null;
 }
 
 export const DEFAULT_POLLINATIONS_MODELS: PollinationsModelOption[] = [
@@ -14,16 +16,22 @@ export const DEFAULT_POLLINATIONS_MODELS: PollinationsModelOption[] = [
         id: 'flux',
         name: 'Flux (Pollinations)',
         description: 'Open-weights Flux Schnell on Pollinations (supports safe=false)',
+        supportsImageInput: false,
+        maxReferenceImages: null,
     },
     {
         id: 'black-forest-labs/flux.2-klein-4b',
         name: 'Flux 2 Klein 4B (SDXL Replacement)',
         description: 'Modern fast Flux 2 architecture',
+        supportsImageInput: true,
+        maxReferenceImages: 10,
     },
     {
         id: 'tongyi-mai/z-image-turbo',
         name: 'Z-Image Turbo (Pollinations)',
         description: 'Fast Z-Image Turbo direct',
+        supportsImageInput: false,
+        maxReferenceImages: null,
     },
 ];
 
@@ -62,6 +70,21 @@ export const usePollinationsStore = defineStore('pollinations', {
             const custom = state.customModelId.trim();
             if (custom) return custom;
             return state.availableModels.find((m) => m.id === state.modelId)?.name || state.modelId;
+        },
+
+        /** Model row for the active ID; null when the user typed an unlisted custom ID. */
+        activeModelOption(state): PollinationsModelOption | null {
+            return state.availableModels.find((m) => m.id === this.effectiveModelId) ?? null;
+        },
+
+        supportsImageInput(): boolean {
+            const option = this.activeModelOption;
+            return Boolean(option?.supportsImageInput && (option?.maxReferenceImages ?? 1) > 0);
+        },
+
+        maxReferenceImages(): number {
+            if (!this.supportsImageInput) return 0;
+            return Math.max(1, this.activeModelOption?.maxReferenceImages ?? 1);
         },
     },
 
@@ -103,14 +126,27 @@ export const usePollinationsStore = defineStore('pollinations', {
             try {
                 const list = await invoke<PollinationsModelOption[]>('pollinations_list_models');
                 if (Array.isArray(list) && list.length > 0) {
-                    const merged = new Map<string, PollinationsModelOption>();
-                    for (const def of DEFAULT_POLLINATIONS_MODELS) merged.set(def.id, def);
+                    const liveById = new Map<string, PollinationsModelOption>();
                     for (const item of list) {
-                        if (item.id && !merged.has(item.id)) {
-                            merged.set(item.id, item);
-                        }
+                        if (item?.id) liveById.set(item.id, item);
                     }
-                    this.availableModels = Array.from(merged.values());
+                    // Defaults first (friendly names), updated with live image-input capability.
+                    const merged: PollinationsModelOption[] = DEFAULT_POLLINATIONS_MODELS.map((def) => {
+                        const live = liveById.get(def.id);
+                        if (!live) return def;
+                        return {
+                            ...def,
+                            name: live.name && live.name !== live.id ? live.name : def.name,
+                            description: live.description ?? def.description,
+                            supportsImageInput: Boolean(live.supportsImageInput),
+                            maxReferenceImages: live.maxReferenceImages ?? null,
+                        };
+                    });
+                    const known = new Set(merged.map((m) => m.id));
+                    for (const item of list) {
+                        if (item?.id && !known.has(item.id)) merged.push(item);
+                    }
+                    this.availableModels = merged;
                 }
                 return this.availableModels;
             } finally {
@@ -137,6 +173,8 @@ export const usePollinationsStore = defineStore('pollinations', {
             width: number;
             height: number;
             seed: number;
+            referenceImages?: string[];
+            maxReferenceImages?: number;
         }): Promise<{ base64: string; mimeType: string }> {
             this.lastError = '';
             try {
@@ -151,6 +189,8 @@ export const usePollinationsStore = defineStore('pollinations', {
                         safe: this.safeMode,
                         nologo: this.nologo,
                         enhance: this.enhance,
+                        referenceImages: params.referenceImages,
+                        maxReferenceImages: params.maxReferenceImages,
                     },
                 });
             } catch (e) {
