@@ -10,7 +10,7 @@ import { useMossStore } from '../stores/mossStore';
 import { usePollinationsStore } from '../stores/pollinationsStore';
 import { useFreellmStore } from '../stores/freellmStore';
 import { isTauri } from '../utils/saveImage';
-import { resolvePromptStrings } from '../utils/textToImageApi';
+import { isColabMiniMaxModel, resolvePromptStrings } from '../utils/textToImageApi';
 import { normalizeScratchpadSegment, useScratchpadStore } from '../stores/scratchpadStore';
 import * as components from '../constants/promptComponents';
 import {
@@ -557,6 +557,9 @@ const formattedPreviewNegative = computed(() =>
                             <div class="model-meta">
                                 <Tag v-if="slotProps.option.sfwOnly" value="SFW" severity="warn" class="new-tag" />
                                 <Tag v-else-if="slotProps.option.isNew" value="NEW" severity="success" class="new-tag" />
+                                <Tag
+                                    v-if="isColabMiniMaxModel(slotProps.option.value, modelsStore.getCustomModelById(slotProps.option.value))"
+                                    value="Ref Img" severity="info" class="new-tag" />
                                 <Tag v-if="slotProps.option.isCustom" value="CUSTOM" severity="info" class="new-tag" />
                             </div>
                         </div>
@@ -589,7 +592,15 @@ const formattedPreviewNegative = computed(() =>
             <div class="row" data-testid="pollinations-model-row">
                 <Select v-model="pollinationsStore.modelId" :options="pollinationsStore.availableModels"
                     optionLabel="name" optionValue="id" :filter="pollinationsStore.availableModels.length > 6"
-                    placeholder="Pollinations Model" class="flex-1" />
+                    placeholder="Pollinations Model" class="flex-1" data-testid="pollinations-model-select">
+                    <template #option="slotProps">
+                        <div class="model-option">
+                            <span>{{ slotProps.option.name }}</span>
+                            <Tag v-if="slotProps.option.supportsImageInput" value="Ref Img" severity="info"
+                                class="new-tag" />
+                        </div>
+                    </template>
+                </Select>
                 <Button @click="toggleLanguagePopover" severity="secondary" text class="language-trigger-btn"
                     v-tooltip.top="'Prompt language'">
                     <img :src="`https://flagcdn.com/w40/${currentLanguage.flag}.png`" :alt="currentLanguage.label"
@@ -740,21 +751,21 @@ const formattedPreviewNegative = computed(() =>
             </div>
         </div>
 
+        <!-- Art Style: a client-side prompt template, so every provider can use it -->
+        <div class="row">
+            <Button :label="store.config.artStyle" icon="pi pi-palette" severity="secondary"
+                class="flex-1 style-trigger-btn" @click="toggleStylePicker" />
+            <Popover ref="stylePickerPopover">
+                <div class="style-picker-container">
+                    <StylePicker v-model="store.config.artStyle" @select="onStyleSelect" />
+                </div>
+            </Popover>
+            <Button icon="pi pi-cog" v-tooltip.top="'Manage Styles'" severity="secondary" size="small"
+                @click="styleManagerVisible = true" />
+        </div>
+
         <!-- Community Proxy / Pollinations / FreeLLMAPI Parameters -->
         <template v-if="!isMossProvider">
-            <!-- Style -->
-            <div class="row">
-                <Button :label="store.config.artStyle" icon="pi pi-palette" severity="secondary"
-                    class="flex-1 style-trigger-btn" @click="toggleStylePicker" />
-                <Popover ref="stylePickerPopover">
-                    <div class="style-picker-container">
-                        <StylePicker v-model="store.config.artStyle" @select="onStyleSelect" />
-                    </div>
-                </Popover>
-                <Button icon="pi pi-cog" v-tooltip.top="'Manage Styles'" severity="secondary" size="small"
-                    @click="styleManagerVisible = true" />
-            </div>
-
             <!-- CFG (Community Proxy / Custom only) -->
             <div class="row" v-if="!isPollinationsProvider && !isFreellmProvider">
                 <span class="hint">CFG {{ store.config.guidanceScale }}</span>

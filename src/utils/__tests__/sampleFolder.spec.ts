@@ -16,9 +16,12 @@ import {
     usePollinationsStore,
 } from '../../stores/pollinationsStore';
 import { useModelsStore } from '../../stores/modelsStore';
+import { useMossStore } from '../../stores/mossStore';
 import { isColabMiniMaxModel } from '../textToImageApi';
 import * as imageCache from '../imageCache';
 import ControlPanel from '../../components/ControlPanel.vue';
+import StyleManager from '../../components/StyleManager.vue';
+import StylePicker from '../../components/StylePicker.vue';
 
 const invokeMock = vi.fn();
 const listenMock = vi.fn(async () => () => {});
@@ -69,6 +72,47 @@ function makeEntry(fileName: string, mimeType = 'image/png'): SampleFolderFileEn
         mimeType,
         sizeBytes: 1024,
     };
+}
+
+/** Fresh Pinia + DOM stubs shared by the component-level suites. */
+function resetTestEnvironment() {
+    const pinia = createPinia();
+    pinia.use(localStoragePlugin);
+    createApp({}).use(pinia);
+    setActivePinia(pinia);
+    localStorage.clear();
+    vi.restoreAllMocks();
+    invokeMock.mockReset();
+    invokeMock.mockResolvedValue({ configured: false, source: 'none', keyringAvailable: true });
+    listenMock.mockClear();
+    openDialogMock.mockReset();
+    (window as any).__TAURI_INTERNALS__ = {};
+    Object.defineProperty(window, 'matchMedia', {
+        writable: true,
+        configurable: true,
+        value: vi.fn().mockImplementation((query: string) => ({
+            matches: false,
+            media: query,
+            onchange: null,
+            addListener: vi.fn(),
+            removeListener: vi.fn(),
+            addEventListener: vi.fn(),
+            removeEventListener: vi.fn(),
+            dispatchEvent: vi.fn(),
+        })),
+    });
+}
+
+async function mountControlPanel() {
+    const wrapper = mount(ControlPanel, {
+        global: {
+            plugins: [PrimeVue],
+            directives: { tooltip: Tooltip },
+            stubs: { teleport: true },
+        },
+    });
+    await flushPromises();
+    return wrapper;
 }
 
 describe('Sample folder reference images', () => {
@@ -371,48 +415,12 @@ describe('Sample folder reference images', () => {
 
 describe('ControlPanel sample folder control', () => {
     beforeEach(() => {
-        const pinia = createPinia();
-        pinia.use(localStoragePlugin);
-        createApp({}).use(pinia);
-        setActivePinia(pinia);
-        localStorage.clear();
-        vi.restoreAllMocks();
-        invokeMock.mockReset();
-        invokeMock.mockResolvedValue({ configured: false, source: 'none', keyringAvailable: true });
-        listenMock.mockClear();
-        openDialogMock.mockReset();
-        (window as any).__TAURI_INTERNALS__ = {};
-        Object.defineProperty(window, 'matchMedia', {
-            writable: true,
-            configurable: true,
-            value: vi.fn().mockImplementation((query: string) => ({
-                matches: false,
-                media: query,
-                onchange: null,
-                addListener: vi.fn(),
-                removeListener: vi.fn(),
-                addEventListener: vi.fn(),
-                removeEventListener: vi.fn(),
-                dispatchEvent: vi.fn(),
-            })),
-        });
+        resetTestEnvironment();
     });
 
     afterEach(() => {
         delete (window as any).__TAURI_INTERNALS__;
     });
-
-    async function mountPanel() {
-        const wrapper = mount(ControlPanel, {
-            global: {
-                plugins: [PrimeVue],
-                directives: { tooltip: Tooltip },
-                stubs: { teleport: true },
-            },
-        });
-        await flushPromises();
-        return wrapper;
-    }
 
     async function loadFolder(files: SampleFolderFileEntry[], path = 'C:\\samples\\poses') {
         invokeMock.mockImplementation(async (cmd: string) => {
@@ -427,7 +435,7 @@ describe('ControlPanel sample folder control', () => {
         store.config.provider = 'proxy';
         store.config.model = 'colab-minimax-h3-image';
 
-        const wrapper = await mountPanel();
+        const wrapper = await mountControlPanel();
         const block = wrapper.get('[data-testid="sample-folder-control"]');
         expect(block.get('[data-testid="sample-folder-cap-badge"]').text()).toBe('1 ref/img');
         expect(block.get('[data-testid="sample-folder-summary"]').text()).toContain('Sample Folder (Optional)');
@@ -442,7 +450,7 @@ describe('ControlPanel sample folder control', () => {
             store.config.provider = 'proxy';
             store.config.model = model;
 
-            const wrapper = await mountPanel();
+            const wrapper = await mountControlPanel();
             expect(wrapper.find('[data-testid="sample-folder-control"]').exists()).toBe(false);
         }
     );
@@ -455,7 +463,7 @@ describe('ControlPanel sample folder control', () => {
         store.config.provider = 'pollinations';
 
         await loadFolder([makeEntry('one.png'), makeEntry('two.jpg', 'image/jpeg')]);
-        const wrapper = await mountPanel();
+        const wrapper = await mountControlPanel();
 
         const block = wrapper.get('[data-testid="sample-folder-control"]');
         expect(block.get('[data-testid="sample-folder-cap-badge"]').text()).toBe('up to 10 refs');
@@ -485,7 +493,7 @@ describe('ControlPanel sample folder control', () => {
             pollStore.customModelId = '';
             store.config.provider = 'pollinations';
 
-            const wrapper = await mountPanel();
+            const wrapper = await mountControlPanel();
             expect(wrapper.find('[data-testid="sample-folder-control"]').exists()).toBe(false);
         }
     );
@@ -497,7 +505,7 @@ describe('ControlPanel sample folder control', () => {
         pollStore.customModelId = 'my-unknown-model';
         store.config.provider = 'pollinations';
 
-        const wrapper = await mountPanel();
+        const wrapper = await mountControlPanel();
         expect(pollStore.effectiveModelId).toBe('my-unknown-model');
         expect(wrapper.find('[data-testid="sample-folder-control"]').exists()).toBe(false);
     });
@@ -506,7 +514,7 @@ describe('ControlPanel sample folder control', () => {
         const store = useGeneratorStore();
         store.config.provider = provider;
 
-        const wrapper = await mountPanel();
+        const wrapper = await mountControlPanel();
         expect(wrapper.find('[data-testid="sample-folder-control"]').exists()).toBe(false);
     });
 
@@ -522,7 +530,7 @@ describe('ControlPanel sample folder control', () => {
             return { configured: false, source: 'none', keyringAvailable: true };
         });
 
-        const wrapper = await mountPanel();
+        const wrapper = await mountControlPanel();
         await wrapper.get('[data-testid="sample-folder-pick-btn"]').trigger('click');
         await flushPromises();
 
@@ -557,9 +565,128 @@ describe('ControlPanel sample folder control', () => {
         store.config.model = 'colab-minimax-h3-image';
 
         await loadFolder([]);
-        const wrapper = await mountPanel();
+        const wrapper = await mountControlPanel();
 
         expect(wrapper.get('[data-testid="sample-folder-error"]').text())
             .toContain('No supported images (.png, .jpg, .jpeg, .webp) found in folder.');
+    });
+});
+
+describe('Art style selection', () => {
+    beforeEach(() => {
+        resetTestEnvironment();
+    });
+
+    afterEach(() => {
+        delete (window as any).__TAURI_INTERNALS__;
+    });
+
+    it('selects a built-in style from StyleManager and closes the dialog', async () => {
+        const store = useGeneratorStore();
+        store.config.artStyle = 'No Style';
+
+        const wrapper = mount(StyleManager, {
+            props: { visible: true },
+            global: {
+                plugins: [PrimeVue],
+                directives: { tooltip: Tooltip },
+                stubs: { teleport: true },
+            },
+        });
+        await flushPromises();
+
+        const cards = wrapper.findAll('[data-testid="style-manager-card"]');
+        expect(cards.length).toBeGreaterThan(1);
+        const cinematic = cards.find((card) => card.text() === 'Cinematic');
+        expect(cinematic).toBeTruthy();
+
+        await cinematic!.trigger('click');
+        await nextTick();
+
+        expect(store.config.artStyle).toBe('Cinematic');
+        expect(wrapper.emitted('update:visible')?.[0]).toEqual([false]);
+        // The chosen card carries the active state and the check badge.
+        const active = wrapper.findAll('[data-testid="style-manager-card"]')
+            .find((card) => card.text() === 'Cinematic')!;
+        expect(active.classes()).toContain('active');
+        expect(active.find('.active-check-badge').exists()).toBe(true);
+    });
+
+    it('emits the chosen style from StylePicker', async () => {
+        const wrapper = mount(StylePicker, {
+            props: { modelValue: 'No Style' },
+            global: {
+                plugins: [PrimeVue],
+                directives: { tooltip: Tooltip },
+            },
+        });
+        await flushPromises();
+
+        const items = wrapper.findAll('[data-testid="style-picker-item"]');
+        expect(items.length).toBeGreaterThan(1);
+        const cinematic = items.find((item) => item.text() === 'Cinematic');
+        expect(cinematic).toBeTruthy();
+
+        await cinematic!.trigger('click');
+
+        expect(wrapper.emitted('update:modelValue')?.[0]).toEqual(['Cinematic']);
+        expect(wrapper.emitted('select')?.[0]).toEqual(['Cinematic']);
+    });
+
+    it.each(['proxy', 'pollinations', 'freellm', 'moss'] as const)(
+        'keeps the art style trigger for the %s provider',
+        async (provider) => {
+            const store = useGeneratorStore();
+            store.config.provider = provider;
+            store.config.artStyle = 'Cinematic';
+
+            const wrapper = await mountControlPanel();
+            const trigger = wrapper.get('button.style-trigger-btn');
+            expect(trigger.text()).toContain('Cinematic');
+        }
+    );
+
+    it('applies the selected art style to the HF Spaces payload and snapshot', async () => {
+        let captured: any = null;
+        invokeMock.mockImplementation(async (cmd: string, args: any) => {
+            if (cmd === 'moss_generate') {
+                captured = args.request;
+                return {
+                    images: [{ base64: btoa('WEBPBYTES'), mimeType: 'image/webp', seed: 998877 }],
+                    elapsedSeconds: 9,
+                    cancelled: false,
+                    reachedServer: true,
+                };
+            }
+            return { configured: true, source: 'credential_manager', keyringAvailable: true };
+        });
+        vi.spyOn(imageCache, 'saveToCache').mockResolvedValue();
+        vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:moss-art-style');
+
+        const moss = useMossStore();
+        await moss.refreshTokenStatus();
+        moss.setMode('fast_6step');
+        moss.setDimensions(1024, 1024);
+        moss.setSeed(-1);
+        moss.setBatch(1);
+
+        const store = useGeneratorStore();
+        store.config.provider = 'moss';
+        store.config.prompt = 'portrait of a woman';
+        store.config.negative = 'blurry';
+        store.config.artStyle = 'Cinematic';
+
+        await store.generate();
+
+        expect(captured).not.toBeNull();
+        expect(captured.prompt).toContain('portrait of a woman, cinematic shot, dynamic lighting');
+        expect(captured.negative).toContain('blurry, bad lighting');
+
+        const image = store.selectedImage;
+        expect(image?.status).toBe('completed');
+        expect(image?.snapshot?.requested.artStyle).toBe('Cinematic');
+        expect(image?.snapshot?.requested.prompt).toBe('portrait of a woman');
+        expect(image?.snapshot?.resolved.prompt).toBe(captured.prompt);
+        expect(store.selectedGroup?.config.artStyle).toBe('Cinematic');
     });
 });

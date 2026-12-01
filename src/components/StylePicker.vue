@@ -157,6 +157,7 @@ const selectStyle = (name: string) => {
 
         <div class="style-grid">
             <div v-for="style in filteredStyles" :key="style.name" class="style-item"
+                data-testid="style-picker-item"
                 :class="{ 'active': style.name === modelValue }" @click="selectStyle(style.name)">
                 <div class="style-thumb-wrapper">
                     <div v-if="style.name === 'No Style'" class="thumb-placeholder no-style">
@@ -266,7 +267,7 @@ const selectStyle = (name: string) => {
 .style-name {
     font-size: 0.75rem;
     font-weight: 500;
-    color: var(--p-surface-100);
+    color: var(--app-text);
     display: -webkit-box;
     -webkit-line-clamp: 2;
     line-clamp: 2;

@@ -150,6 +150,8 @@ describe('Phase 2: MOSS logic, token isolation, and Gradio provider workflow', (
         await mossStore.refreshTokenStatus();
         genStore.config.provider = 'moss';
         genStore.config.prompt = 'mountain shrine at dawn';
+        // Art styles now wrap MOSS prompts too; keep this case style-free to assert the raw prompt.
+        genStore.config.artStyle = 'No Style';
         mossStore.setMode('fast_6step');
         mossStore.setSeed(-1);
         mossStore.setBatch(1);

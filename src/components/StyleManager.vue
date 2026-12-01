@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, computed } from 'vue';
 import { useStylesStore, type CustomStyle } from '../stores/stylesStore';
+import { useGeneratorStore } from '../stores/generatorStore';
 import { artStyles } from '../constants/artStyles';
 import { getBuiltInStyleThumbnail } from '../utils/styleThumbnails';
 import Dialog from 'primevue/dialog';
@@ -23,8 +24,15 @@ const emit = defineEmits<{
 }>();
 
 const stylesStore = useStylesStore();
+const generatorStore = useGeneratorStore();
 const confirm = useConfirm();
 const toast = useToast();
+
+/** Apply a style to the draft and close the manager. */
+const selectStyle = (name: string) => {
+    generatorStore.config.artStyle = name;
+    emit('update:visible', false);
+};
 
 // Edit dialog state
 const editDialogVisible = ref(false);
@@ -120,6 +128,38 @@ const deleteStyle = (style: CustomStyle) => {
     <Dialog :visible="props.visible" @update:visible="emit('update:visible', $event)" header="Manage Art Styles" modal
         maximizable :style="{ width: '800px', maxWidth: '100vw' }">
         <TabView>
+            <TabPanel value="builtin" header="Built-in Styles">
+                <div class="style-grid">
+                    <div v-for="style in builtInStyles" :key="style.name" class="style-card"
+                        :class="{ active: generatorStore.config.artStyle === style.name }"
+                        data-testid="style-manager-card" @click="selectStyle(style.name)">
+                        <div class="style-image-wrapper">
+                            <div v-if="style.name === 'No Style'" class="image-placeholder no-style">
+                                <i class="pi pi-ban"></i>
+                            </div>
+                            <img v-else-if="style.thumbnail" :src="style.thumbnail" :alt="style.name" loading="lazy" />
+                            <div v-else class="image-placeholder no-style">
+                                <i class="pi pi-image"></i>
+                            </div>
+
+                            <div v-if="generatorStore.config.artStyle === style.name" class="active-check-badge">
+                                <i class="pi pi-check-circle"></i>
+                            </div>
+
+                            <div class="style-overlay">
+                                <Button icon="pi pi-check" rounded severity="primary"
+                                    @click.stop="selectStyle(style.name)" v-tooltip.top="'Select Style'"
+                                    class="overlay-btn" />
+                                <Button v-if="style.name !== 'No Style'" icon="pi pi-copy" rounded severity="contrast"
+                                    @click.stop="duplicateBuiltIn(style.name)"
+                                    v-tooltip.top="'Duplicate as Custom Style'" class="overlay-btn" />
+                            </div>
+                        </div>
+                        <div class="style-name">{{ style.name }}</div>
+                    </div>
+                </div>
+            </TabPanel>
+
             <TabPanel value="custom" header="Custom Styles">
                 <div class="mb-3">
                     <Button label="New Style" icon="pi pi-plus" size="small" @click="openAddDialog" />
@@ -127,9 +167,13 @@ const deleteStyle = (style: CustomStyle) => {
 
                 <DataTable :value="customStyles" size="small" v-if="customStyles.length > 0">
                     <Column field="name" header="Name" />
-                    <Column header="Actions" style="width: 8rem;">
+                    <Column header="Actions" style="width: 8.5rem;">
                         <template #body="{ data }">
                             <div class="action-buttons">
+                                <Button icon="pi pi-check" size="small"
+                                    :severity="generatorStore.config.artStyle === data.name ? 'success' : 'secondary'"
+                                    text @click="selectStyle(data.name)" v-tooltip="'Select Style'"
+                                    data-testid="select-custom-style-btn" />
                                 <Button icon="pi pi-pencil" size="small" severity="secondary" text
                                     @click="openEditDialog(data)" v-tooltip="'Edit'" />
                                 <Button icon="pi pi-trash" size="small" severity="danger" text
@@ -142,28 +186,6 @@ const deleteStyle = (style: CustomStyle) => {
                 <div v-else class="empty-state">
                     <i class="pi pi-palette"></i>
                     <p>No custom styles yet. Create one or duplicate a built-in style.</p>
-                </div>
-            </TabPanel>
-
-            <TabPanel value="builtin" header="Built-in Styles">
-                <div class="style-grid">
-                    <div v-for="style in builtInStyles" :key="style.name" class="style-card">
-                        <div class="style-image-wrapper">
-                            <div v-if="style.name === 'No Style'" class="image-placeholder no-style">
-                                <i class="pi pi-ban"></i>
-                            </div>
-                            <img v-else-if="style.thumbnail" :src="style.thumbnail" :alt="style.name" loading="lazy" />
-                            <div v-else class="image-placeholder no-style">
-                                <i class="pi pi-image"></i>
-                            </div>
-                            <div class="style-overlay" v-if="style.name !== 'No Style'">
-                                <Button icon="pi pi-copy" rounded severity="contrast"
-                                    @click="duplicateBuiltIn(style.name)" v-tooltip.top="'Duplicate'"
-                                    class="overlay-btn" />
-                            </div>
-                        </div>
-                        <div class="style-name">{{ style.name }}</div>
-                    </div>
                 </div>
             </TabPanel>
         </TabView>
@@ -216,7 +238,7 @@ const deleteStyle = (style: CustomStyle) => {
 .empty-state {
     text-align: center;
     padding: 2rem;
-    color: var(--p-surface-400);
+    color: var(--app-text-muted);
 }
 
 .empty-state i {
@@ -243,7 +265,7 @@ const deleteStyle = (style: CustomStyle) => {
 
 .hint {
     font-size: 0.75rem;
-    color: var(--p-surface-400);
+    color: var(--app-text-muted);
 }
 
 /* Grid Layout */
@@ -259,6 +281,7 @@ const deleteStyle = (style: CustomStyle) => {
     flex-direction: column;
     gap: 0.5rem;
     align-items: center;
+    cursor: pointer;
 }
 
 .style-image-wrapper {
@@ -267,8 +290,31 @@ const deleteStyle = (style: CustomStyle) => {
     border-radius: 8px;
     overflow: hidden;
     position: relative;
-    background: var(--p-surface-100);
+    background: var(--app-card);
+    border: 2px solid transparent;
     box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
+    transition: border-color 0.2s, box-shadow 0.2s;
+}
+
+.style-card.active .style-image-wrapper {
+    border-color: var(--p-primary-500);
+    box-shadow: 0 0 8px var(--p-primary-500);
+}
+
+.active-check-badge {
+    position: absolute;
+    top: 4px;
+    left: 4px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 1.35rem;
+    height: 1.35rem;
+    border-radius: 999px;
+    background: var(--app-card);
+    color: var(--p-primary-500);
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+    font-size: 0.8rem;
 }
 
 .style-image-wrapper img {
@@ -284,7 +330,7 @@ const deleteStyle = (style: CustomStyle) => {
     display: flex;
     align-items: center;
     justify-content: center;
-    background: var(--p-surface-100);
+    background: var(--app-elevated);
 }
 
 .style-overlay {
@@ -302,7 +348,8 @@ const deleteStyle = (style: CustomStyle) => {
     transition: opacity 0.2s;
 }
 
-.style-image-wrapper:hover .style-overlay {
+.style-image-wrapper:hover .style-overlay,
+.style-card:focus-within .style-overlay {
     opacity: 1;
 }
 
@@ -320,6 +367,7 @@ const deleteStyle = (style: CustomStyle) => {
     font-size: 0.875rem;
     text-align: center;
     font-weight: 500;
+    color: var(--app-text);
     /* Truncate nicely */
     overflow: hidden;
     text-overflow: ellipsis;
@@ -329,12 +377,16 @@ const deleteStyle = (style: CustomStyle) => {
     -webkit-box-orient: vertical;
 }
 
+.style-card.active .style-name {
+    font-weight: 700;
+}
+
 .no-style {
-    background-color: var(--p-surface-200);
+    background-color: var(--app-elevated);
 }
 
 .no-style i {
     font-size: 3rem;
-    color: var(--p-surface-400);
+    color: var(--app-text-muted);
 }
 </style>

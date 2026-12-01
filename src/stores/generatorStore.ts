@@ -1065,17 +1065,12 @@ export const useGeneratorStore = defineStore('generator', {
 
         async generateMoss(frozenDraft: GeneratorConfig, frozenScratchpad: FrozenScratchpad) {
             const mossStore = useMossStore();
+            // Pre-flight only cares about the draft + scratchpad; the style template never adds a prompt on its own.
             const mossPrompt = mergePromptSegment(
                 frozenDraft.prompt,
                 frozenScratchpad.positiveText,
                 frozenScratchpad.positiveEnabled,
                 frozenScratchpad.placement
-            );
-            const mossNegative = mergePromptSegment(
-                frozenDraft.negative,
-                frozenScratchpad.negativeText,
-                frozenScratchpad.negativeEnabled,
-                'append'
             );
             const blockReason = mossStore.getPreFlightBlockReason(mossPrompt);
             if (blockReason) {
@@ -1099,11 +1094,17 @@ export const useGeneratorStore = defineStore('generator', {
                 endpointHost: mossStore.endpointHost,
             };
 
+            // Art styles wrap the prompt (and negative) for every provider, HF Spaces included.
+            const resolvedMoss = resolvePromptStrings(
+                { ...frozenDraft, seed: frozenMoss.seed >= 0 ? frozenMoss.seed : -1 },
+                frozenScratchpad
+            );
+
             const groupConfig: PromptGroupConfig = {
                 provider: 'moss',
                 prompt: frozenDraft.prompt,
                 negative: frozenDraft.negative,
-                artStyle: 'No Style',
+                artStyle: frozenDraft.artStyle,
                 model: modelId,
                 guidanceScale: frozenMoss.cfg,
                 width: frozenMoss.width,
@@ -1129,6 +1130,7 @@ export const useGeneratorStore = defineStore('generator', {
                 requested: {
                     prompt: frozenDraft.prompt,
                     negative: frozenDraft.negative,
+                    artStyle: frozenDraft.artStyle,
                     language: 'en',
                     guidanceScale: frozenMoss.cfg,
                     width: frozenMoss.width,
@@ -1141,8 +1143,8 @@ export const useGeneratorStore = defineStore('generator', {
                     ...scratchpadRequestedFields(frozenScratchpad),
                 },
                 resolved: {
-                    prompt: mossPrompt,
-                    negative: mossNegative,
+                    prompt: resolvedMoss.prompt,
+                    negative: resolvedMoss.negative,
                     effectiveGuidanceScale: frozenMoss.cfg,
                     effectiveSteps: frozenMoss.steps,
                     effectiveMode: isGeneric ? undefined : frozenMoss.mode,
@@ -1169,8 +1171,8 @@ export const useGeneratorStore = defineStore('generator', {
             try {
                 const res = await mossStore.runGeneration({
                     requestId,
-                    prompt: mossPrompt,
-                    negative: mossNegative,
+                    prompt: resolvedMoss.prompt,
+                    negative: resolvedMoss.negative,
                     mode: frozenMoss.mode,
                     width: frozenMoss.width,
                     height: frozenMoss.height,
