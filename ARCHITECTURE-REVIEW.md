@@ -1,6 +1,6 @@
 # Architecture Review: Perchance-T2I-Desktop
 
-**Scope:** Read-only assessment of `ravibaskaran/Perchance-T2I-Desktop` (forked from `manh9011/Perchance-T2I-Desktop`, commit `HEAD` on `master`) cloned at `E:\tmp\perchance-t2i-desktop-fork`. Zero feature edits were made.
+**Scope:** `ravibaskaran/Perchance-T2I-Desktop`, forked from `manh9011/Perchance-T2I-Desktop` and cloned at `E:\tmp\perchance-t2i-desktop-fork`. Sections 1 to 4 are the read-only baseline audit taken at the fork point (upstream code, zero feature edits). Section 5 documents the implemented fork architecture as of `v2.0.2` (2026) and supersedes the planned extension points listed in Section 3.
 
 ## 1. High-Level Architecture
 
@@ -115,7 +115,94 @@ Compared against MOSS Studio (`E:\tmp\moss-win`, read-only inspection):
    - **UI**: Add a third tab in `src/components/ModelManager.vue` for HF token, Space/model ID, and steps/mode settings; expose enabled HF models via `modelsStore.availableModels` so `ControlPanel.vue` picks them up automatically; update `StylePicker.vue` custom-thumbnail fallback so HF models do not break style thumbnail generation.
 
 ## 4. Open Questions
+
 1. **Target HF backend shape**: Should the Hugging Face provider target Gradio 6 ZeroGPU Spaces (like MOSS's `/gradio_api/call/generate` SSE flow), Hugging Face Inference Providers / Router (`router.huggingface.co`), or both?
 2. **Storage model for saved-prompt inspector**: Should prompt inspection read only internal app history (`PromptGroup` in `localStorage`), or also write/read embedded PNG `tEXt`/`iTXt` chunks on exported files (matching MOSS's 9 keys) and external files opened from disk?
 3. **Vite dev watcher fix**: Confirm whether to add `server: { watch: { ignored: ['**/src-tauri/target/**'] } }` to `vite.config.ts` in the first implementation PR so `npm run tauri dev` works reliably on Windows.
 4. **Upstream `src-tauri/Cargo.toml` LF/CRLF**: Decide whether to normalize `.gitattributes` or `core.autocrlf` in the fork so Windows builds and editors do not surface spurious line-ending status changes.
+
+All four questions were answered during implementation. The HF provider ships Gradio 6 SSE (MOSS 9-arg plus generic Spaces), the inspector reads both session snapshots and PNG chunks from external files, `vite.config.ts` ignores `**/src-tauri/target/**`, and no `.gitattributes` is shipped, so line endings remain a local git configuration concern.
+
+---
+
+## 5. Current Fork Architecture & Implemented Upgrades (2026)
+
+This section describes `v2.0.2` as shipped. It replaces the planned extension points in Section 3 with the implemented design: four providers, OS-level secret storage, a persistent scratchpad merged before style resolution, a portable snapshot and PNG metadata pipeline, a dedicated Browse workspace, and a native-optimized Windows release build.
+
+### 5.1 Provider architecture and dispatch
+
+`ProviderId` (`src/utils/generationSnapshot.ts`) is the single discriminator:
+
+```ts
+export type ProviderId = 'proxy' | 'pollinations' | 'freellm' | 'moss';
+```
+
+`generatorStore.generate()` owns batch creation, session records and snapshots, then hands the frozen prompt pair to one provider path:
+
+| Provider | UI label | Frontend path | Rust module | Transport |
+| --- | --- | --- | --- | --- |
+| `proxy` | Community Proxy / Local Colab | `generateImage()` in `src/utils/textToImageApi.ts` | `lib.rs` (`custom_http_request`) | `fetch` on web, `reqwest` via Tauri on desktop; worker proxy for built-in `zimage`/`flux`, custom JSON for Colab |
+| `pollinations` | Pollinations Direct | `pollinationsStore.runGeneration()` | `pollinations.rs` | authenticated request to `gen.pollinations.ai` |
+| `freellm` | FreeLLMAPI | `freellmStore.runGeneration()` | `freellm.rs` | `POST /v1/images/generations` with a bearer key |
+| `moss` | HF Spaces | `mossStore.runGeneration()` | `moss.rs` | Gradio 6 `/gradio_api/call/generate` plus SSE event stream |
+
+Rust modules:
+
+| Module | Responsibility |
+| --- | --- |
+| `src-tauri/src/lib.rs` | Plugin registration, `custom_http_request`, `read_local_file_base64`, RealESRGAN subprocess and GPU enumeration |
+| `pollinations.rs` | Request construction and model listing for Pollinations Direct |
+| `freellm.rs` | Image generation plus `/api/media` catalog sync through the dashboard login |
+| `moss.rs` | `/gradio_api/info` probe, event-id call flow, SSE parsing, cancellation, `/gradio_api/file=` URL joining |
+| `colab.rs` | Headless launcher per port, child-process map, netstat port ownership and cleanup, `shared-colab-gpu` session marker |
+| `secrets.rs` | `keyring` credential specs, fallback file, environment variables |
+| `png_meta.rs` | PNG `tEXt`/`iTXt` read and insert, sidecar parsing |
+
+Provider-specific UI state lives in dedicated stores (`pollinations`, `freellm`, `moss`). All eight Pinia stores are persisted through `persistencePlugin.ts`, with transient keys excluded (for example `theme.systemPrefersDark`); tokens are excluded entirely.
+
+### 5.2 Windows Credential Manager secret isolation
+
+- `keyring = { version = "3", features = ["windows-native"] }` (`src-tauri/Cargo.toml`).
+- Each provider declares a `CredentialSpec { service, user, fallback_filename, json_field, env_vars }`: `perchance-t2i-desktop.pollinations`, `perchance-t2i-desktop.freellm`, `perchance-t2i-desktop.hf-moss`.
+- `resolve_token()` reads in order: Credential Manager, then the fallback JSON file under `app_local_data_dir`, then environment variables. `set_token()` writes Credential Manager first and only falls back to the JSON file (atomic temp file plus rename) when the keyring is unavailable.
+- `TokenStatus` exposes only `configured`, `source` (`credential_manager`, `config_file`, `env_*`, `none`) and `keyringAvailable`. Raw tokens never enter `localStorage`, exported custom model configs, snapshots or PNG metadata.
+- `SecretToken` zeroizes its buffer on drop.
+
+### 5.3 Scratchpad store and pre-style merge pipeline
+
+`scratchpadStore` persists `positiveText`, `negativeText`, `positiveEnabled`, `negativeEnabled`, `placement` (`prepend`/`append`) and `isOpen`. The merge pipeline in `src/utils/textToImageApi.ts` is:
+
+```text
+draft prompt + active positive context  -> normalize -> merge -> style template -> provider payload
+draft negative + active negative context -> normalize -> merge -> style template -> provider payload
+```
+
+`resolvePromptStrings(config, scratchpad?)` returns `{ prompt, negative, basePrompt, baseNegative }`; merging happens **before** the style template runs, so a style that repeats `{prompt}` keeps the context in every occurrence. If no scratchpad is passed, the function reads the store inside a try/catch; generation paths always pass a frozen snapshot so mid-batch edits cannot change a request. `generateImage()` also accepts `preResolved`, which `StylePicker.vue` uses with `resolvePromptStrings(config, null)` so style thumbnails never include the user's scratchpad.
+
+Design reference: `docs/scratchpad-design.md`.
+
+### 5.4 GenerationSnapshot and PNG `tEXt`/`iTXt` chunk pipeline
+
+- `GenerationSnapshot` (`src/utils/generationSnapshot.ts`) holds `requested` (standalone draft, translation source, scratchpad fields, placement) and `resolved` (merged and style-resolved prompt plus negative), with provider, model, style, dimensions, seed, steps/mode and timestamps.
+- `PromptGroupConfig` (`src/stores/generatorStore.ts`) carries the same scratchpad fields and includes them in `getConfigHash`, so two batches that differ only by scratchpad context form separate history groups.
+- `src/utils/pngMetadata.ts` builds entries from the snapshot: `MOSS_Prompt`, `MOSS_Negative`, `MOSS_Mode`, `MOSS_Steps`, `MOSS_CFG`, `MOSS_Seed`, `MOSS_Resolution`, `MOSS_Model`, `MOSS_Created` for MOSS exports, plus `Perchance_Provider`, `Perchance_ModelId`, `Perchance_Style`, `Perchance_Language`, `Perchance_ResolvedPrompt`, `Perchance_ResolvedNegative`, `Perchance_ScratchpadPositive`, `Perchance_ScratchpadNegative`, `Perchance_ScratchpadPlacement` for the other providers.
+- `src-tauri/src/png_meta.rs` reads and inserts chunks losslessly (`tEXt` for ASCII, `iTXt` for Unicode, CRC32 encoded, 16 KiB value cap) via `embed_png_metadata`, `read_png_metadata_base64` and `read_image_metadata_file` (PNG chunks first, then a same-name `.txt` sidecar).
+- `saveImageWithDialog()` embeds metadata before writing and supports `stripMetadataOnExport` (`generatorStore.config`); `SavedPromptDock.vue` inspects session snapshots and external files (PNG chunks, WebP plus `.txt` sidecar) through `entriesToInspectedRecord`.
+- Restoring never duplicates scratchpad text: `requested.prompt` stays the standalone draft, so `Use as draft` and `Restore all settings` write the draft plus the recorded scratchpad fields, not the merged prompt.
+
+### 5.5 Workspace, theme and viewport architecture
+
+- **Shell**: `App.vue` renders a mode switcher (`Create` / `Browse`), the Scratchpad pill, and a two-column Create layout (left sidebar `ControlPanel` + `PromptList`, main area `ScratchpadPanel` + `ImagePreview` + `SavedPromptDock` + `HistoryPanel`).
+- **Session isolation**: `generatorStore.startFreshCreateSession()` runs at startup, keeping the Create view focused while prior history stays available in Browse.
+- **BrowseImagesView**: three panes (facets, masonry grid, Loupe viewer with filmstrip). Facets are Session Scope (`all`/`prior`/`current`/`favorites`), Provider, Model, Aspect Ratio (`portrait`/`square`/`landscape`) and text search; bulk actions cover favorite, delete and clear-prior-sessions; images restore settings into the Create draft.
+- **Theme**: `themeStore` resolves `system`/`light`/`dark` against `prefers-color-scheme`, toggles the PrimeVue `p-dark` class, and persists the preference. Components consume semantic `--app-*` tokens (`--app-bg`, `--app-sidebar`, `--app-card`, `--app-border`, `--app-text`, `--app-text-muted`, `--app-accent*`) rather than hard-coded colours.
+- **Window and scrollbars**: `src-tauri/tauri.conf.json` sets `1280x860` with a `1024x720` minimum. The shell uses flex layouts with `min-height: 0` and hidden scrollbars; the tray body scrolls internally. `.preview-area` keeps a `min-height: 8rem` floor and `.history-panel` keeps a fixed `9.25rem` (`min(22rem, 38vh)` expanded), so opening the scratchpad cannot collapse the stage.
+- **Auto-scaled stage**: `ImagePreview.vue` observes its container with `ResizeObserver`, computes a fit scale for portrait, square and landscape images, and layers wheel zoom, drag pan and double-click reset on top of the 100% baseline.
+
+### 5.6 Verification and release build
+
+- Frontend tests: Vitest 5 with jsdom (`npm test`), 8 spec files and 40 tests: `scratchpad.spec.ts`, `savedPromptWorkflow.spec.ts`, `pngMetadata.spec.ts`, `mossProvider.spec.ts`, `freellmAndColab.spec.ts`, `browseAndTheme.spec.ts`, `optionsAC.spec.ts`, `smoke.spec.ts`.
+- Type check: `npx vue-tsc --noEmit -p tsconfig.app.json`.
+- Rust unit tests cover PNG chunk round-trips, sidecar parsing, netstat port parsing and Gradio info/URL parsing (inside the respective modules).
+- `[profile.release]` in `src-tauri/Cargo.toml`: `opt-level = 3`, `lto = "thin"`, `codegen-units = 1`, `panic = "abort"`, `strip = "symbols"`.
+- Host-optimized Windows 11 build: `$env:RUSTFLAGS="-C target-cpu=native"; npm run tauri build` (targets `znver5` on an AMD Ryzen AI 7 350). Output: `src-tauri/target/release/perchance-t2i.exe` and installers under `src-tauri/target/release/bundle/`.

@@ -1,9 +1,9 @@
 # Persistent Scratchpad: Design Note
 
-Status: Phase 1 design (approved direction) + Phase 2 Slice 1 (store + generation pipeline).
+Status: Implemented & Verified (Phase 1 + Phase 2 Slices 1-2 + Phase 3 QA).
 Scope of this note: the scratchpad concept, its state schema, merge semantics, cross-provider
-behaviour, and snapshot/PNG fidelity. UI component details for the later slices are described
-here as the agreed target so the pipeline and the panel stay consistent.
+behaviour, and snapshot/PNG fidelity. UI component details describe the shipped panel and the
+pipeline contract it depends on.
 
 ## 1. Concept
 
@@ -209,11 +209,12 @@ available in the session snapshot.
 
 ## 8. Slice plan
 
-1. **Slice 1 (this branch)**: design note, `scratchpadStore`, `resolvePromptStrings` merge,
+1. **Slice 1 (done)**: design note, `scratchpadStore`, `resolvePromptStrings` merge,
    `persistencePlugin`, snapshot + PNG metadata fields, provider pipeline wiring, tests.
-2. **Slice 2**: `ScratchpadPanel.vue`, header pill, `ControlPanel` affordance, inspector
+2. **Slice 2 (done)**: `ScratchpadPanel.vue`, header pill, `ControlPanel` affordance, inspector
    scratchpad display.
-3. **Slice 3**: polish (badge states, keyboard shortcuts, panel animation) and accessibility pass.
+3. **Slice 3 (partial)**: badge states and ARIA labels ship with the panel; keyboard shortcuts
+   and an open/close animation are not implemented. Phase 3 QA results are in Section 10.
 
 ## 9. Open risks
 
@@ -224,3 +225,14 @@ available in the session snapshot.
   used by `translate.ts`; failures fall back to the original text, which then merges untranslated.
 - Scratchpad text is user context, so it is stored in `localStorage` (`scratchpad` key) in clear
   text, same as the prompt draft.
+
+## 10. Phase 3 QA notes
+
+- **Style thumbnails stay clean**: `StylePicker.vue` calls
+  `generateImage(config, { preResolved: resolvePromptStrings(config, null) })`, so style previews
+  never include the user's positive or negative scratchpad context. Thumbnails are style samples,
+  not user generations, and must not change when the tray is edited.
+- **Minimum height floor**: at the `1280x860` default window, the tray must leave the image stage
+  and history usable. `App.vue` keeps `.preview-area { min-height: 8rem }` and `HistoryPanel.vue`
+  keeps `.history-panel { min-height: 0 }` with a fixed `9.25rem` (`min(22rem, 38vh)` expanded).
+  Opening the tray must not collapse the stage or add shell scrollbars.

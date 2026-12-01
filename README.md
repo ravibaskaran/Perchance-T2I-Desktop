@@ -2,72 +2,129 @@
 
 [![Tauri Build](https://github.com/manh9011/Perchance-T2I-Desktop/actions/workflows/tauri-build.yml/badge.svg)](https://github.com/manh9011/Perchance-T2I-Desktop/actions)
 ![License](https://img.shields.io/github/license/manh9011/Perchance-T2I-Desktop)
-![Rust](https://img.shields.io/badge/rust-v1.75+-orange.svg)
+![Version](https://img.shields.io/badge/version-2.0.2-blue.svg)
+![Rust](https://img.shields.io/badge/rust-v1.77.2+-orange.svg)
 ![Vue](https://img.shields.io/badge/vue-v3.5+-green.svg)
 
-A powerful, cross-platform desktop application for generating high-quality images from text descriptions using the Perchance API. Built with **Tauri**, **Rust**, and **Vue 3**, it provides a lightning-fast and premium user experience.
+Multi-backend desktop AI image studio for Windows, forked from [manh9011/Perchance-T2I-Desktop](https://github.com/manh9011/Perchance-T2I-Desktop). Built with **Tauri v2**, **Rust**, **Vue 3**, **TypeScript**, **Pinia**, and **PrimeVue 4**. The fork adds four interchangeable generation backends, a persistent prompt scratchpad, portable PNG prompt metadata, a dedicated Browse Images workspace, and a host-CPU optimized Windows 11 release pipeline.
 
 ![Main UI](https://github.com/manh9011/Perchance-T2I-Desktop/blob/master/assets/main_ui.PNG?raw=true)
 
-## ✨ Features
+## ✨ Supported Providers (4 Backends)
 
-- 🎨 **Powerful Generation**: Full integration with Perchance AI for diverse image generation.
-- 🚀 **Hardware Upscaling**: Intelligent image upscaling using **WebSR** for crisp, high-resolution results.
-- 🎭 **Style Management**: 
-    - Extensive **Style Picker** with categorized prompt templates.
-    - **Style Manager** to create, edit, and organize your own custom styles.
-- 📜 **Advanced History**: 
-    - Automatically saves every generation.
-    - Sorting by Date, Seed, or Likes.
-    - Favorite system to keep track of your best results.
-- 🔍 **Interactive Preview**: High-performance image viewer with smooth zoom and pan.
-- 🌓 **Modern Aesthetics**: Sleek dark mode interface built with **PrimeVue** and custom CSS.
-- 🌍 **Internationalization**: Support for multiple languages with prompt translation indicators.
+The active backend is chosen in **Manage Providers** (`ModelManager.vue`) and stored in `generatorStore.config.provider`.
+
+### 1. Community Proxy & Local Colab (`proxy`)
+
+- Built-in `zimage` and `flux` models through the bundled Cloudflare worker proxy (no key required), plus any **custom HTTP/JSON endpoint** with `{prompt}`, `{negative}`, `{seed}`, `{width}`, `{height}`, `{cfg}` style placeholders.
+- **Integrated headless Colab launcher**: point the app at your `ColabImageAPI` folder and use `Check`, `Start All`, and `Stop All` to bring up local Google Colab API bridges on ports **2504** (`zimage`), **2505** (`qwen`), and **2506** (`minimax-h3`).
+- `Start All` boots the three bridges sequentially and waits for each to report healthy; generation requests are serialized through a **cross-port GPU mutex** (`runWithColabLock`) so one shared T4 never runs two `sd-cli` jobs at once.
+
+### 2. Pollinations Direct (`pollinations`)
+
+- Direct authenticated generation against `gen.pollinations.ai`.
+- Bundled model IDs: `flux`, `black-forest-labs/flux.2-klein-4b`, and `tongyi-mai/z-image-turbo`, plus any custom model ID.
+- `safe=false` unfiltered toggle, logo suppression, and optional prompt enhancement.
+- API key is stored in **Windows Credential Manager**, never in `localStorage` or exported config.
+
+### 3. FreeLLMAPI (`freellm`)
+
+- Self-hosted or cloud **FreeLLMAPI router** integration (`POST /v1/images/generations`).
+- Model catalog sync through dashboard login (`/api/media`) or manual JSON/ID import.
+- Bearer key stored in **Windows Credential Manager**.
+- FreeLLMAPI has no negative-prompt channel, so the UI dims the negative field for this backend.
+
+### 4. HF Spaces / Gradio ZeroGPU (`moss`)
+
+- Multi-profile **Gradio 6 SSE client** (`/gradio_api/call/generate` + event stream, cancellable).
+- **MOSS-Image-SFT** 9-argument profile with `Draft (3-step)`, `Fast (6-step)`, and `Quality CFG` modes, plus a client-side **ZeroGPU quota ledger** and pre-flight reservation guard.
+- **Generic Gradio Spaces** (`gradio_generic`) with `/gradio_api/info` auto-probe, so private Flux / SDXL ZeroGPU Spaces work through the same tab. Template: [`docs/HF_FLUX_SPACE_TEMPLATE.md`](docs/HF_FLUX_SPACE_TEMPLATE.md).
+- Hugging Face token stored in **Windows Credential Manager**.
+
+## 🧰 Key Workspace & Craft Features
+
+- **Persistent Cross-Session Prompt Scratchpad**: collapsible two-column Positive / Negative context tray (`ScratchpadPanel.vue` + `scratchpadStore.ts`) that survives session resets and app restarts. Independent enable toggles, Prepend/Append placement, parallel Vietnamese (`vi -> en`) auto-translation, a dual-highlighted Final Prompt / Negative preview (`.highlight` + `.highlight-scratchpad`), and isolated snapshot provenance so `Use as draft` and `Restore all settings` never duplicate scratchpad tokens.
+- **Saved Prompt Dock & Portable PNG Metadata**: non-destructive `SavedPromptDock.vue` inspector with `Copy`, `Use as draft`, `Restore all settings`, and inspection of external PNG/WebP files plus sidecars. Lossless PNG `tEXt` / `iTXt` embedding for `MOSS_*` and `Perchance_*` keys, with optional metadata stripping on export.
+- **Browse Images Workspace & Session Isolation**: startup runs `startFreshCreateSession()` so Create stays uncluttered while history is preserved. The dedicated 3-pane `BrowseImagesView.vue` library offers faceted filters (Session Scope, Provider, Model, Aspect Ratio, Search), a responsive masonry grid, a full-screen Loupe viewer with filmstrip, bulk favorite/delete/clear-prior-sessions actions, and one-click settings restore.
+- **Dark / Light / System Theme & Zero-Scrollbar Auto-Scaled Viewport**: semantic `--app-*` surface palette (`themeStore.ts`), `1280x860` default window with a `1024x720` minimum, no horizontal or vertical shell scrollbars, and a `ResizeObserver`-backed auto-scaled image stage (`ImagePreview.vue`) that fits portrait, square, and landscape images at a 100% baseline with wheel zoom, drag pan, and double-click reset.
+- **Hardware Upscaling**: desktop **RealESRGAN** (`realesrgan.exe` with Vulkan GPU selection) and browser **WebSR** (WebGPU), both launched from the preview dialog.
+
+Styles, custom styles, prompt history, favorites, and translation behave as before; the fork keeps `No Style`, the 68 built-in styles, and the style manager.
 
 ## 🛠️ Tech Stack
 
-- **Framework**: [Tauri](https://tauri.app/) (Desktop Bridge)
-- **Frontend**: [Vue.js 3](https://vuejs.org/) (Composition API)
-- **State Management**: [Pinia](https://pinia.vuejs.org/)
-- **UI Components**: [PrimeVue](https://primevue.org/)
-- **Styling**: Vanilla CSS & PrimeVue Passthrough (PT)
-- **Language**: Rust & TypeScript
+| Layer | Choice |
+| --- | --- |
+| Desktop shell | Tauri v2 (Rust) |
+| Frontend | Vue 3.5 Composition API + TypeScript ~5.6 |
+| State | Pinia 2 (localStorage persistence plugin) |
+| UI | PrimeVue 4 + `@primevue/themes` Aura, PrimeIcons |
+| Styling | Vanilla CSS with `--app-*` design tokens |
+| Images | Cache Storage (`image-history-v1`), PNG chunk metadata |
+| Secrets | `keyring` crate (Windows Credential Manager) |
+| Tests | Vitest 5 + jsdom + `@vue/test-utils` |
 
 ## 🚀 Getting Started
 
 ### Prerequisites
 
-- [Node.js](https://nodejs.org/) (v18+)
-- [Rust](https://www.rust-lang.org/tools/install) (stable)
-- [WebView2](https://developer.microsoft.com/en-us/microsoft-edge/webview2/) (Windows only)
+- [Node.js](https://nodejs.org/) 18+
+- [Rust](https://www.rust-lang.org/tools/install) stable, `1.77.2` or newer
+- [WebView2](https://developer.microsoft.com/en-us/microsoft-edge/webview2/) (Windows)
+- Windows 11 to reproduce the host-optimized build below
 
-### Development
+### Install and run
 
-1. **Clone the repository**:
-   ```bash
-   git clone https://github.com/manh9011/Perchance-T2I-Desktop.git
-   cd Perchance-T2I-Desktop
-   ```
+```bash
+npm install
+npm run dev          # Vite only, http://localhost:1420
+npm run tauri dev    # desktop app (Rust + Vite)
+```
 
-2. **Install dependencies**:
-   ```bash
-   npm install
-   ```
+### Tests and type checks
 
-3. **Run in development mode**:
-   ```bash
-   npm run tauri dev
-   ```
+```bash
+npm test                                     # Vitest: 8 spec files, 40 tests
+npx vue-tsc --noEmit -p tsconfig.app.json    # frontend type check
+```
 
-### Build
+## 📦 Build
 
-To create a production-ready installer:
+### Standard release build
+
 ```bash
 npm run tauri build
 ```
-The output will be located in `src-tauri/target/release/bundle`.
 
-## 📸 Screenshots
+Artifacts:
+
+- `src-tauri/target/release/perchance-t2i.exe`
+- installers under `src-tauri/target/release/bundle/` (NSIS and MSI on Windows)
+
+### Host-CPU optimized Windows 11 build
+
+`src-tauri/Cargo.toml` already ships an optimized release profile:
+
+```toml
+[profile.release]
+opt-level = 3
+lto = "thin"          # cross-crate inlining without fat LTO's full-graph cost
+codegen-units = 1
+panic = "abort"       # no catch_unwind recovery path in the app
+strip = "symbols"     # MSVC debug info otherwise bloats the exe
+```
+
+To also compile Rust for the exact host CPU (for example `znver5` on an AMD Ryzen AI 7 350):
+
+```powershell
+$env:RUSTFLAGS="-C target-cpu=native"
+npm run tauri build
+```
+
+This produces the same artifacts at `src-tauri/target/release/perchance-t2i.exe` and `src-tauri/target/release/bundle/`. The resulting binary is tuned to that machine (and CPU family); use the standard build for distribution to other machines.
+
+## 📸 Screenshots (upstream)
+
 ![Main UI](https://github.com/manh9011/Perchance-T2I-Desktop/blob/master/assets/main_ui.PNG?raw=true)
 ![Style Manager UI](https://github.com/manh9011/Perchance-T2I-Desktop/blob/master/assets/stylemgr_ui.png?raw=true)
 ![Upscale UI](https://github.com/manh9011/Perchance-T2I-Desktop/blob/master/assets/upscale_ui.png?raw=true)
@@ -80,11 +137,12 @@ This project is licensed under the [MIT License](LICENSE).
 ---
 
 ## Credit
+
 - Idea by [Perchance](https://perchance.org/ai-text-to-image-generator)
 - Model Z-Image Turbo by [Pollination](https://pollinations.ai)
 - Model SXDL & Flux Schnell by [Cloudflare AI](https://www.cloudflare.com)
 - Static Web Hosting [Vercel](https://vercel.com)
 - Api Gateway [Cloudflare](https://www.cloudflare.com)
+- MOSS Image and ZeroGPU client patterns by MOSS Studio
 
 Developed with ❤️ by [manh9011](https://github.com/manh9011).
-

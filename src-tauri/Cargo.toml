@@ -31,3 +31,13 @@ png = "0.17"
 # by default Tauri runs in production mode
 # when `tauri dev` runs it is executed with `debug` feature
 custom-protocol = ["tauri/custom-protocol"]
+
+[profile.release]
+opt-level = 3
+# thin LTO: cross-crate inlining without fat LTO's full-graph cost
+lto = "thin"
+codegen-units = 1
+# abort skips unwinding tables; the app has no catch_unwind recovery path
+panic = "abort"
+# symbols stripped: MSVC debug info bloats the shipped exe
+strip = "symbols"
