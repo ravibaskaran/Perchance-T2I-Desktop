@@ -88,20 +88,39 @@ npm test                                     # Vitest: 8 spec files, 40 tests
 npx vue-tsc --noEmit -p tsconfig.app.json    # frontend type check
 ```
 
-## 📦 Build
+## 📦 Production Build (Windows 11)
 
-### Standard release build
+The release is built in two passes: portable `x86-64-v3` installers first, then a host-native standalone executable. Run both from the repository root, in this order.
 
-```bash
+### Step 1: distributable MSI & NSIS installers (`x86-64-v3`)
+
+```powershell
+$env:RUSTFLAGS = "-C target-cpu=x86-64-v3"
 npm run tauri build
+Remove-Item Env:RUSTFLAGS -ErrorAction SilentlyContinue
 ```
 
-Artifacts:
+`x86-64-v3` enables AVX2, BMI1/BMI2, FMA, and LZCNT, so the installers run on all modern Windows 11 x86_64 CPUs (Intel Haswell 4th gen and newer, AMD Zen 1 through Zen 5), not only this host:
 
-- `src-tauri/target/release/perchance-t2i.exe`
-- installers under `src-tauri/target/release/bundle/` (NSIS and MSI on Windows)
+- `src-tauri\target\release\bundle\msi\perchance-t2i_2.0.2_x64_en-US.msi`
+- `src-tauri\target\release\bundle\nsis\perchance-t2i_2.0.2_x64-setup.exe`
+- `src-tauri\target\release\perchance-t2i.exe` (still `x86-64-v3` at this point)
 
-### Host-CPU optimized Windows 11 build
+### Step 2: host-specific standalone executable (`native` / `znver5`)
+
+Immediately after step 1, rebuild only the unbundled executable for this machine:
+
+```powershell
+$env:RUSTFLAGS = "-C target-cpu=native"
+cargo build --release --features custom-protocol --manifest-path src-tauri/Cargo.toml
+Remove-Item Env:RUSTFLAGS -ErrorAction SilentlyContinue
+```
+
+`--features custom-protocol` is mandatory because `tauri build` enables `tauri/custom-protocol` automatically, whereas a bare `cargo build --release` without it omits the embedded `../dist` frontend bundle and falls back to `devUrl` (`http://localhost:1420`), so `dist/` must stay in place until step 2 finishes.
+
+On this host (AMD Ryzen AI 7 350 with Radeon 860M) that targets `znver5` with AVX-512. It overwrites `src-tauri\target\release\perchance-t2i.exe` only; the MSI and NSIS files from step 1 remain the portable `x86-64-v3` build. Do not run `npm run tauri build` after step 2, or the installers will be rebuilt for the host CPU.
+
+### Release profile
 
 `src-tauri/Cargo.toml` already ships an optimized release profile:
 
@@ -113,15 +132,6 @@ codegen-units = 1
 panic = "abort"       # no catch_unwind recovery path in the app
 strip = "symbols"     # MSVC debug info otherwise bloats the exe
 ```
-
-To also compile Rust for the exact host CPU (for example `znver5` on an AMD Ryzen AI 7 350):
-
-```powershell
-$env:RUSTFLAGS="-C target-cpu=native"
-npm run tauri build
-```
-
-This produces the same artifacts at `src-tauri/target/release/perchance-t2i.exe` and `src-tauri/target/release/bundle/`. The resulting binary is tuned to that machine (and CPU family); use the standard build for distribution to other machines.
 
 ## 📸 Screenshots (upstream)
 
