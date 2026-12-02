@@ -29,3 +29,10 @@ dist-ssr
 
 # Local agent workspace plugins
 .agents/
+
+# ColabImageAPI bridge runtime and outputs
+colabimageapi/.venv/
+colabimageapi/__pycache__/
+colabimageapi/outputs/*.png
+colabimageapi/outputs/*.jpg
+colabimageapi/outputs/*.webp

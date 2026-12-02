@@ -17,8 +17,8 @@ The active backend is chosen in **Manage Providers** (`ModelManager.vue`) and st
 ### 1. Community Proxy & Local Colab (`proxy`)
 
 - Built-in `zimage` and `flux` models through the bundled Cloudflare worker proxy (no key required), plus any **custom HTTP/JSON endpoint** with `{prompt}`, `{negative}`, `{seed}`, `{width}`, `{height}`, `{cfg}` style placeholders.
-- **Integrated headless Colab launcher**: point the app at your `ColabImageAPI` folder and use `Check`, `Start All`, and `Stop All` to bring up local Google Colab API bridges on ports **2504** (`zimage`), **2505** (`qwen`), and **2506** (`minimax-h3`).
-- `Start All` boots the three bridges sequentially and waits for each to report healthy; generation requests are serialized through a **cross-port GPU mutex** (`runWithColabLock`) so one shared T4 never runs two `sd-cli` jobs at once.
+- **Integrated headless Colab bridge (`colabimageapi/`)**: launches `pepper0_colab_api.py` on port **2504** headlessly via `google-colab-cli`, running `JANKU v5` + `Pepper0 Illustrious v1.1` LoRA (`1024x1024`, `30` steps, `CFG 5.0`, LoRA `0.7`, auto-prepended `pepper0` trigger) on a free Colab T4 VM with ephemeral `/content/pepper0_runtime` storage.
+- Uses lazy weight loading by default with automatic eager preload fallback (`--preload-weights`), serializes requests via `runWithColabLock`, auto-reallocates expired Colab sessions, and passes `CIVITAI_API_TOKEN` ephemerally from **Windows Credential Manager** (documented in [`docs/pepper0-colab-plan.md`](docs/pepper0-colab-plan.md)).
 
 ### 2. Pollinations Direct (`pollinations`)
 
@@ -43,7 +43,7 @@ The active backend is chosen in **Manage Providers** (`ModelManager.vue`) and st
 
 ## 🧰 Key Workspace & Craft Features
 
-- **Sample Images Folder (Image-to-Image / Reference Edits)**: point the app at a folder of reference images and attach them to a generation. Strictly enabled for the **Colab MiniMax H3-Image (`:2506`)** bridge via `reference_image_b64`, and for verified **Pollinations Direct `/v1/images/edits`** models such as **`FLUX.2 Klein 4B`**, with **Rotate (1/img)** and **Pack up to `max_reference_images`** feed modes. Reference bytes go to the backend and never into saved snapshots.
+- **Sample Images Folder (Image-to-Image / Reference Edits)**: point the app at a folder of reference images and attach them to a generation. Strictly enabled for verified **Pollinations Direct `/v1/images/edits`** models such as **`FLUX.2 Klein 4B`**, with **Rotate (1/img)** and **Pack up to `max_reference_images`** feed modes. Reference bytes go to the backend and never into saved snapshots.
 - **Persistent Cross-Session Prompt Scratchpad**: collapsible two-column Positive / Negative context tray (`ScratchpadPanel.vue` + `scratchpadStore.ts`) that survives session resets and app restarts. Independent enable toggles, Prepend/Append placement, parallel Vietnamese (`vi -> en`) auto-translation, a dual-highlighted Final Prompt / Negative preview (`.highlight` + `.highlight-scratchpad`), and isolated snapshot provenance so `Use as draft` and `Restore all settings` never duplicate scratchpad tokens.
 - **Saved Prompt Dock & Portable PNG Metadata**: non-destructive `SavedPromptDock.vue` inspector with `Copy`, `Use as draft`, `Restore all settings`, and inspection of external PNG/WebP files plus sidecars. Lossless PNG `tEXt` / `iTXt` embedding for `MOSS_*` and `Perchance_*` keys, with optional metadata stripping on export.
 - **Browse Images Workspace & Session Isolation**: startup runs `startFreshCreateSession()` so Create stays uncluttered while history is preserved. The dedicated 3-pane `BrowseImagesView.vue` library offers faceted filters (Session Scope, Provider, Model, Aspect Ratio, Search), a responsive masonry grid, a full-screen Loupe viewer with filmstrip, bulk favorite/delete/clear-prior-sessions actions, and one-click settings restore.
@@ -85,7 +85,7 @@ npm run tauri dev    # desktop app (Rust + Vite)
 ### Tests and type checks
 
 ```bash
-npm test                                     # Vitest: 8 spec files, 40 tests
+npm test                                     # Vitest: 11 spec files, 85 tests
 npx vue-tsc --noEmit -p tsconfig.app.json    # frontend type check
 ```
 

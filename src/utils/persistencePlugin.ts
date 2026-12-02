@@ -34,6 +34,7 @@ export function localStoragePlugin(context: PiniaPluginContext) {
             'colabManagedPorts',
             'colabStartingAll',
             'colabStartAllCancelled',
+            'civitaiTokenStatus',
         ],
         moss: ['spaceStatus', 'statusDetail', 'progressMessage', 'tokenStatus', 'isPinging', 'isInspecting'],
         pollinations: ['tokenStatus', 'isRefreshingModels', 'lastError'],

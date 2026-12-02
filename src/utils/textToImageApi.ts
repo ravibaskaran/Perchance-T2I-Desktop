@@ -13,8 +13,6 @@ export interface GenerateImageOptions {
         prompt: string;
         negative: string;
     };
-    /** Raw base64 (or data URL) reference image; only used by Colab MiniMax H3 image-to-image. */
-    referenceImageBase64?: string;
 }
 
 export interface ResolvedPromptStrings {
@@ -62,12 +60,6 @@ export function resolvePromptStrings(
         basePrompt,
         baseNegative,
     };
-}
-
-/** True only for the MiniMax H3 Colab bridge, the one endpoint that accepts reference_image_b64. */
-export function isColabMiniMaxModel(modelId: string, customModel?: CustomModel | null): boolean {
-    if (modelId === 'colab-minimax-h3-image') return true;
-    return Boolean(customModel?.url && /:2506\/api\/generate\b/i.test(customModel.url));
 }
 
 export function getEndpointLabel(modelId: string): string {
@@ -160,7 +152,7 @@ function evaluateCfgExpression(baseCfg: number, expr: string): number {
     return Number.isFinite(result) ? roundCfg(result) : baseCfg;
 }
 
-function buildPlaceholderMap(
+export function buildPlaceholderMap(
     config: GeneratorConfig,
     prompt: string,
     negative: string,
@@ -171,6 +163,15 @@ function buildPlaceholderMap(
     const size = `${config.width}x${config.height}`;
     const multiplier = Number.isFinite(cfgMultiplier) && cfgMultiplier > 0 ? cfgMultiplier : 1;
     const effectiveCfg = roundCfg(config.guidanceScale * multiplier);
+    const steps =
+        typeof config.steps === 'number' && Number.isFinite(config.steps)
+            ? Math.max(1, Math.trunc(config.steps))
+            : 30;
+    const loraStrength =
+        typeof config.loraStrength === 'number' && Number.isFinite(config.loraStrength)
+            ? roundCfg(config.loraStrength)
+            : 0.7;
+    const autoTrigger = typeof config.autoTrigger === 'boolean' ? config.autoTrigger : true;
 
     return {
         prompt,
@@ -180,6 +181,9 @@ function buildPlaceholderMap(
         cfg: String(effectiveCfg),
         guidance_scale: String(effectiveCfg),
         seed: String(seed),
+        steps: String(steps),
+        lora_strength: String(loraStrength),
+        auto_trigger: String(autoTrigger),
         ratio,
         aspect_ratio: ratio,
         width: String(config.width),
@@ -188,7 +192,7 @@ function buildPlaceholderMap(
     };
 }
 
-function replacePlaceholders(
+export function replacePlaceholders(
     template: string,
     placeholders: Record<string, string>,
     mode: 'json' | 'url' | 'header' | 'plain'
@@ -204,14 +208,14 @@ function replacePlaceholders(
     );
 
     return withCfgExpr.replace(
-        /\{(prompt|positive_prompt|negative|negative_prompt|cfg|guidance_scale|seed|ratio|aspect_ratio|width|height|size)\}/gi,
+        /\{(prompt|positive_prompt|negative|negative_prompt|cfg|guidance_scale|seed|steps|lora_strength|auto_trigger|ratio|aspect_ratio|width|height|size)\}/gi,
         (match, rawKey: string) => {
             const key = rawKey.toLowerCase();
             const val = placeholders[key];
             if (val === undefined) return match;
 
             if (mode === 'json') {
-                // Keep numeric strings unquoted-safe and escape text strings for JSON string literals
+                // Keep numeric/boolean literals unquoted-safe and escape text strings for JSON string literals
                 return JSON.stringify(val).slice(1, -1);
             }
             if (mode === 'url') {
@@ -636,8 +640,7 @@ async function generateWithCustomModel(
     customModel: CustomModel,
     config: GeneratorConfig,
     prompt: string,
-    negative: string,
-    referenceImageBase64?: string
+    negative: string
 ): Promise<Blob> {
     const placeholders = buildPlaceholderMap(config, prompt, negative, customModel.cfgMultiplier ?? 1);
     const url = replacePlaceholders(customModel.url, placeholders, 'url');
@@ -645,29 +648,14 @@ async function generateWithCustomModel(
     const headers = parseHeaders(customModel.headers || '', placeholders);
 
     let body: string | undefined;
-    let isJsonTemplate = false;
     if (method !== 'GET' && method !== 'HEAD' && customModel.payload.trim()) {
         const rawPayload = customModel.payload.trim();
-        isJsonTemplate = rawPayload.startsWith('{') || rawPayload.startsWith('[');
+        const isJsonTemplate = rawPayload.startsWith('{') || rawPayload.startsWith('[');
         body = replacePlaceholders(customModel.payload, placeholders, isJsonTemplate ? 'json' : 'plain');
 
         const hasContentType = Object.keys(headers).some(k => k.toLowerCase() === 'content-type');
         if (!hasContentType && isJsonTemplate) {
             headers['Content-Type'] = 'application/json';
-        }
-    }
-
-    // Image-to-image: only the MiniMax H3 Colab bridge accepts reference_image_b64.
-    const cleanReference = (referenceImageBase64 ?? '').trim();
-    if (cleanReference && body && isJsonTemplate && isColabMiniMaxModel(config.model, customModel)) {
-        try {
-            const parsedObj = JSON.parse(body);
-            if (parsedObj && typeof parsedObj === 'object' && !Array.isArray(parsedObj)) {
-                parsedObj.reference_image_b64 = cleanReference.replace(/^data:[^;]+;base64,/i, '');
-                body = JSON.stringify(parsedObj);
-            }
-        } catch {
-            // Leave the text-only payload untouched when the template is not valid JSON.
         }
     }
 
@@ -826,8 +814,7 @@ export const generateImage = async (
                 customModel,
                 config,
                 prompt,
-                negative,
-                options?.referenceImageBase64
+                negative
             );
         }
         return await generateWithBuiltInModel(config, prompt, negative);

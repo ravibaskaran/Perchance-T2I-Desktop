@@ -3,11 +3,15 @@ import { invoke } from '@tauri-apps/api/core';
 import {
     generateImage,
     getEndpointLabel,
-    isColabMiniMaxModel,
     resolvePromptStrings,
 } from '../utils/textToImageApi';
 import { saveToCache, loadFromCache, deleteFromCache } from '../utils/imageCache';
-import { useModelsStore, isColabLocalUrl } from './modelsStore';
+import {
+    useModelsStore,
+    isColabLocalUrl,
+    COLAB_PEPPER0_MODEL_ID,
+    LEGACY_COLAB_MODEL_IDS,
+} from './modelsStore';
 import { useMossStore } from './mossStore';
 import { usePollinationsStore } from './pollinationsStore';
 import { useFreellmStore } from './freellmStore';
@@ -40,6 +44,9 @@ export interface GeneratorConfig {
     seed: number;
     useSeed: boolean;
     language: string;
+    steps?: number;
+    loraStrength?: number;
+    autoTrigger?: boolean;
 }
 
 export interface GeneratedImage {
@@ -93,7 +100,7 @@ type FrozenSampleFeed = {
 /** Which provider path (if any) can consume reference images for this config. */
 export function getModelSampleImageCapability(
     config: Pick<GeneratorConfig, 'provider' | 'model'>,
-    modelsStore?: ReturnType<typeof useModelsStore>,
+    _modelsStore?: ReturnType<typeof useModelsStore>,
     pollinationsStore?: ReturnType<typeof usePollinationsStore>
 ): ModelSampleImageCapability {
     const unsupported: ModelSampleImageCapability = {
@@ -104,13 +111,6 @@ export function getModelSampleImageCapability(
     };
 
     const provider = config.provider || 'proxy';
-    if (provider === 'proxy') {
-        const customModel = modelsStore?.getCustomModelById(config.model) ?? null;
-        if (isColabMiniMaxModel(config.model, customModel)) {
-            return { supported: true, maxReferenceImages: 1, provider: 'proxy', modelId: config.model };
-        }
-        return unsupported;
-    }
     if (provider === 'pollinations') {
         if (!pollinationsStore?.supportsImageInput) return unsupported;
         return {
@@ -216,6 +216,8 @@ function getConfigHash(config: Partial<PromptGroupConfig>): string {
         language = 'en',
         mode,
         steps,
+        loraStrength,
+        autoTrigger,
         scratchpadPositive,
         scratchpadNegative,
         scratchpadPlacement,
@@ -231,11 +233,20 @@ function getConfigHash(config: Partial<PromptGroupConfig>): string {
         height,
         language,
         mode: provider === 'moss' ? mode : undefined,
-        steps: provider === 'moss' ? steps : undefined,
+        steps: provider === 'moss' || provider === 'proxy' ? steps : undefined,
+        loraStrength: provider === 'proxy' ? loraStrength : undefined,
+        autoTrigger: provider === 'proxy' ? autoTrigger : undefined,
         scratchpadPositive,
         scratchpadNegative,
         scratchpadPlacement,
     });
+}
+
+export function isColabBootstrapError(err: unknown): boolean {
+    const status = (err as { httpStatus?: unknown } | null)?.httpStatus;
+    if (status === 503) return true;
+    const msg = err instanceof Error ? err.message : String(err ?? '');
+    return /\b503\b|bootstrap|pipeline|from_pretrained|weights?\s+not\s+(?:loaded|ready)|model\s+not\s+loaded/i.test(msg);
 }
 
 export const useGeneratorStore = defineStore('generator', {
@@ -252,7 +263,10 @@ export const useGeneratorStore = defineStore('generator', {
             count: 3,
             seed: -1,
             useSeed: false,
-            language: "en"
+            language: "en",
+            steps: 30,
+            loraStrength: 0.7,
+            autoTrigger: true,
         } as GeneratorConfig,
         promptGroups: [] as PromptGroup[],
         selectedGroup: null as PromptGroup | null,
@@ -364,6 +378,8 @@ export const useGeneratorStore = defineStore('generator', {
                     language,
                     mode,
                     steps,
+                    loraStrength,
+                    autoTrigger,
                     scratchpadPositive,
                     scratchpadNegative,
                     scratchpadPlacement,
@@ -382,6 +398,9 @@ export const useGeneratorStore = defineStore('generator', {
                         height,
                         language,
                         ...(provider === 'moss' ? { mode, steps } : {}),
+                        ...(provider === 'proxy' && typeof steps === 'number' ? { steps } : {}),
+                        ...(provider === 'proxy' && typeof loraStrength === 'number' ? { loraStrength } : {}),
+                        ...(provider === 'proxy' && typeof autoTrigger === 'boolean' ? { autoTrigger } : {}),
                         ...(scratchpadPositive ? { scratchpadPositive } : {}),
                         ...(scratchpadNegative ? { scratchpadNegative } : {}),
                         ...(scratchpadPlacement ? { scratchpadPlacement } : {}),
@@ -551,6 +570,15 @@ export const useGeneratorStore = defineStore('generator', {
             if (this.config.model === 'turbo') {
                 this.config.model = 'zimage';
             }
+            if (
+                this.config.provider === 'proxy' &&
+                (LEGACY_COLAB_MODEL_IDS as readonly string[]).includes(this.config.model)
+            ) {
+                this.config.model = COLAB_PEPPER0_MODEL_ID;
+            }
+            this.config.steps ??= 30;
+            this.config.loraStrength ??= 0.7;
+            this.config.autoTrigger ??= true;
             this.promptGroups.forEach(g => {
                 if (!g.config.provider) {
                     g.config.provider = 'proxy';
@@ -631,7 +659,26 @@ export const useGeneratorStore = defineStore('generator', {
                 const modelName = modelsStore.getModelName(frozenDraft.model);
                 const endpointLabel = getEndpointLabel(frozenDraft.model);
                 const cfgMultiplier = customModel?.cfgMultiplier ?? 1;
-                const sampleCapability = getModelSampleImageCapability(frozenDraft, modelsStore);
+                const isPepper0Colab = Boolean(
+                    customModel && (customModel.id === COLAB_PEPPER0_MODEL_ID || isColabLocalUrl(customModel.url))
+                );
+                const usesSteps = isPepper0Colab || Boolean(customModel?.payload && /\{steps\}/i.test(customModel.payload));
+                const usesLoraStrength =
+                    isPepper0Colab || Boolean(customModel?.payload && /\{lora_strength\}/i.test(customModel.payload));
+                const usesAutoTrigger =
+                    isPepper0Colab || Boolean(customModel?.payload && /\{auto_trigger\}/i.test(customModel.payload));
+                const effectiveSteps =
+                    usesSteps && typeof frozenDraft.steps === 'number' && Number.isFinite(frozenDraft.steps)
+                        ? frozenDraft.steps
+                        : undefined;
+                const effectiveLoraStrength =
+                    usesLoraStrength && typeof frozenDraft.loraStrength === 'number' && Number.isFinite(frozenDraft.loraStrength)
+                        ? frozenDraft.loraStrength
+                        : undefined;
+                const effectiveAutoTrigger =
+                    usesAutoTrigger && typeof frozenDraft.autoTrigger === 'boolean'
+                        ? frozenDraft.autoTrigger
+                        : undefined;
 
                 // Translate prompt if Vietnamese
                 const translation = await translateForGeneration(frozenDraft, frozenScratchpad);
@@ -647,12 +694,16 @@ export const useGeneratorStore = defineStore('generator', {
                 // Find or create the group for this frozen config (using ORIGINAL prompt/language)
                 const group = this.findOrCreateGroup({
                     ...frozenDraft,
+                    steps: effectiveSteps,
+                    loraStrength: effectiveLoraStrength,
+                    autoTrigger: effectiveAutoTrigger,
                     ...scratchpadRequestedFields(frozenScratchpad),
                 });
                 this.selectedGroup = group;
 
                 const count = frozenDraft.count;
                 const tasks: Array<() => Promise<void>> = [];
+                let preloadedForBatch = false;
 
                 for (let i = 0; i < count; i++) {
                     const baseSeed = frozenDraft.useSeed ? frozenDraft.seed : -1;
@@ -660,14 +711,6 @@ export const useGeneratorStore = defineStore('generator', {
                     const perImageConfig: GeneratorConfig = { ...apiConfig, seed };
                     // Resolve style once per image (captures choose(...) randomness deterministically)
                     const resolvedStrings = resolvePromptStrings(perImageConfig, translation.scratchpad);
-                    const selectedSamples = sampleCapability.supported
-                        ? selectSampleFilesForBatchItem(
-                              frozenSample.files,
-                              i,
-                              sampleCapability.maxReferenceImages,
-                              frozenSample.mode
-                          )
-                        : [];
 
                     const snapshot: GenerationSnapshot = {
                         version: 1,
@@ -686,19 +729,17 @@ export const useGeneratorStore = defineStore('generator', {
                             useSeed: frozenDraft.useSeed,
                             requestedSeed: frozenDraft.seed,
                             count: frozenDraft.count,
+                            ...(effectiveSteps !== undefined ? { steps: effectiveSteps } : {}),
+                            ...(effectiveLoraStrength !== undefined ? { loraStrength: effectiveLoraStrength } : {}),
+                            ...(effectiveAutoTrigger !== undefined ? { autoTrigger: effectiveAutoTrigger } : {}),
                             ...scratchpadRequestedFields(frozenScratchpad),
-                            ...(selectedSamples.length > 0
-                                ? {
-                                      sampleFolderPath: frozenSample.folderPath,
-                                      sampleFileNames: selectedSamples.map((entry) => entry.fileName),
-                                  }
-                                : {}),
                         },
                         resolved: {
                             prompt: resolvedStrings.prompt,
                             negative: resolvedStrings.negative,
                             translatedFromLanguage,
                             effectiveGuidanceScale: Math.round(frozenDraft.guidanceScale * cfgMultiplier * 10000) / 10000,
+                            ...(effectiveSteps !== undefined ? { effectiveSteps } : {}),
                         },
                         capturedAt: new Date().toISOString(),
                     };
@@ -719,14 +760,27 @@ export const useGeneratorStore = defineStore('generator', {
 
                     tasks.push(async () => {
                         try {
-                            const referenceImageBase64 = selectedSamples.length > 0
-                                ? await resolveSampleBase64(selectedSamples[0])
-                                : undefined;
-                            const blob = await generateImage(perImageConfig, {
-                                throwOnError: true,
-                                preResolved: resolvedStrings,
-                                referenceImageBase64,
-                            });
+                            let blob: Blob;
+                            try {
+                                blob = await generateImage(perImageConfig, {
+                                    throwOnError: true,
+                                    preResolved: resolvedStrings,
+                                });
+                            } catch (firstErr) {
+                                if (isPepper0Colab && !preloadedForBatch && isColabBootstrapError(firstErr)) {
+                                    preloadedForBatch = true;
+                                    const preloadRes = await modelsStore.preloadColabWeights();
+                                    if (!preloadRes.ok) {
+                                        throw firstErr;
+                                    }
+                                    blob = await generateImage(perImageConfig, {
+                                        throwOnError: true,
+                                        preResolved: resolvedStrings,
+                                    });
+                                } else {
+                                    throw firstErr;
+                                }
+                            }
                             if (blob) {
                                 await saveToCache(tempId, blob);
                                 const objectUrl = URL.createObjectURL(blob);
@@ -1314,6 +1368,9 @@ export const useGeneratorStore = defineStore('generator', {
                 if (record.artStyle) updates.artStyle = record.artStyle;
                 if (record.language) updates.language = record.language;
                 if (typeof record.guidanceScale === 'number') updates.guidanceScale = record.guidanceScale;
+                if (typeof record.steps === 'number') updates.steps = record.steps;
+                if (typeof record.loraStrength === 'number') updates.loraStrength = record.loraStrength;
+                if (typeof record.autoTrigger === 'boolean') updates.autoTrigger = record.autoTrigger;
                 if (typeof record.width === 'number') updates.width = record.width;
                 if (typeof record.height === 'number') updates.height = record.height;
                 if (typeof record.seed === 'number' && record.seed >= 0) {

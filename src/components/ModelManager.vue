@@ -3,6 +3,8 @@ import { ref, computed, watch } from 'vue';
 import {
     useModelsStore,
     MODEL_PRESETS,
+    COLAB_PEPPER0_ORIGIN,
+    COLAB_PEPPER0_PORT,
     getColabOrigin,
     isColabLocalUrl,
     type CustomModel,
@@ -65,6 +67,8 @@ const freellmLoginEmail = ref('');
 const freellmLoginPassword = ref('');
 const freellmImportDraft = ref('');
 const colabRepoDraft = ref(modelsStore.colabRepoPath);
+const civitaiTokenInput = ref('');
+const colabPreloading = ref(false);
 const spaceUrlDraft = ref(mossStore.spaceBaseUrl);
 const spaceNameDraft = ref(mossStore.activeProfile.name);
 const spaceKindDraft = ref<HfSpaceProfileKind>(mossStore.activeProfile.kind);
@@ -110,12 +114,17 @@ watch(
             void mossStore.refreshTokenStatus();
             void pollinationsStore.refreshTokenStatus();
             void freellmStore.refreshTokenStatus();
-            void modelsStore.initColabListeners();
+            void modelsStore.initColabEnvironment().then(() => {
+                if (props.visible) {
+                    colabRepoDraft.value = modelsStore.colabRepoPath;
+                }
+            });
         } else {
             tokenInput.value = '';
             pollinationsTokenInput.value = '';
             freellmTokenInput.value = '';
             freellmLoginPassword.value = '';
+            civitaiTokenInput.value = '';
         }
     }
 );
@@ -136,6 +145,8 @@ const formatTokenSource = (source: string) => {
             return 'Env: FREELLM_API_KEY';
         case 'env_freellm_key':
             return 'Env: FREELLM_KEY';
+        case 'env_civitai_api_token':
+            return 'Env: CIVITAI_API_TOKEN';
         default:
             return 'Not configured';
     }
@@ -144,6 +155,7 @@ const formatTokenSource = (source: string) => {
 const tokenSourceLabel = computed(() => formatTokenSource(mossStore.tokenStatus.source));
 const pollinationsTokenSourceLabel = computed(() => formatTokenSource(pollinationsStore.tokenStatus.source));
 const freellmTokenSourceLabel = computed(() => formatTokenSource(freellmStore.tokenStatus.source));
+const civitaiTokenSourceLabel = computed(() => formatTokenSource(modelsStore.civitaiTokenStatus.source));
 
 const handleSaveFreellmUrl = () => {
     freellmStore.setBaseUrl(freellmUrlDraft.value);
@@ -233,29 +245,84 @@ const handleImportFreellmCatalog = () => {
 };
 
 const colabServerRows = computed(() => [
-    { port: 2504, name: 'Z-Image-Turbo', url: 'http://127.0.0.1:2504' },
-    { port: 2505, name: 'Qwen-Image-2.1', url: 'http://127.0.0.1:2505' },
-    { port: 2506, name: 'MiniMax H3-Image', url: 'http://127.0.0.1:2506' },
+    { port: COLAB_PEPPER0_PORT, name: 'JANKU v5 + Pepper0 Illustrious', url: COLAB_PEPPER0_ORIGIN },
 ]);
 
-const handleStartAllColab = async () => {
+const handleStartColabServer = async () => {
     modelsStore.setColabRepoPath(colabRepoDraft.value);
     try {
-        const msg = await modelsStore.startAllColab();
-        toast.add({ severity: 'success', summary: 'Colab Servers Ready', detail: msg, life: 3500 });
+        const msg = await modelsStore.startColabServer();
+        toast.add({ severity: 'success', summary: 'Colab Server Ready', detail: msg, life: 3500 });
     } catch (e) {
         toast.add({
             severity: 'error',
-            summary: 'Start All Failed',
+            summary: 'Start Failed',
             detail: e instanceof Error ? e.message : String(e),
             life: 4000,
         });
     }
 };
 
-const handleStopAllColab = async () => {
-    await modelsStore.stopAllColab();
-    toast.add({ severity: 'info', summary: 'Stopped All', detail: 'Stopped Colab servers on :2504, :2505, and :2506.', life: 2500 });
+const handleStopColabServer = async () => {
+    await modelsStore.stopColabServer();
+    toast.add({ severity: 'info', summary: 'Stopped', detail: 'Stopped Colab server on :2504.', life: 2500 });
+};
+
+const handlePreloadColabWeights = async () => {
+    modelsStore.setColabRepoPath(colabRepoDraft.value);
+    colabPreloading.value = true;
+    try {
+        const res = await modelsStore.preloadColabWeights();
+        toast.add({
+            severity: res.ok ? 'success' : 'error',
+            summary: res.ok ? 'Weights Preloaded' : 'Preload Failed',
+            detail: res.detail,
+            life: 3500,
+        });
+    } catch (e) {
+        toast.add({
+            severity: 'error',
+            summary: 'Preload Failed',
+            detail: e instanceof Error ? e.message : String(e),
+            life: 3500,
+        });
+    } finally {
+        colabPreloading.value = false;
+    }
+};
+
+const handleSaveCivitaiToken = async () => {
+    const trimmed = civitaiTokenInput.value.trim();
+    if (!trimmed) {
+        toast.add({ severity: 'error', summary: 'Error', detail: 'Enter your Civitai API token first.', life: 2500 });
+        return;
+    }
+    try {
+        const status = await modelsStore.saveCivitaiToken(trimmed);
+        civitaiTokenInput.value = '';
+        toast.add({
+            severity: 'success',
+            summary: 'API Token Saved',
+            detail:
+                status.source === 'credential_manager'
+                    ? 'Stored securely in Windows Credential Manager.'
+                    : 'Stored in local fallback credential file.',
+            life: 2500,
+        });
+    } catch (e) {
+        toast.add({
+            severity: 'error',
+            summary: 'Save Failed',
+            detail: e instanceof Error ? e.message : String(e),
+            life: 3000,
+        });
+    }
+};
+
+const handleClearCivitaiToken = async () => {
+    await modelsStore.clearCivitaiToken();
+    civitaiTokenInput.value = '';
+    toast.add({ severity: 'info', summary: 'Cleared', detail: 'Saved Civitai API token removed.', life: 2000 });
 };
 
 const handleSavePollinationsToken = async () => {
@@ -475,7 +542,10 @@ const placeholderTokens = [
     '{prompt}',
     '{negative}',
     '{cfg}',
+    '{steps}',
     '{seed}',
+    '{lora_strength}',
+    '{auto_trigger}',
     '{ratio}',
     '{width}',
     '{height}',
@@ -483,7 +553,9 @@ const placeholderTokens = [
 ];
 
 const openAddDialog = () => {
-    const defaultPreset = MODEL_PRESETS[3].model; // OpenAI Image Gen preset as clean starter
+    const defaultPreset = (
+        MODEL_PRESETS.find((p) => p.id === 'openai-images-preset') ?? MODEL_PRESETS[0]
+    ).model; // OpenAI Image Gen preset as clean starter
     editingModel.value = {
         ...defaultPreset,
         id: undefined,
@@ -540,11 +612,14 @@ const validatePayloadTemplate = (payload: string): string | null => {
             '7'
         )
         .replace(
-            /\{(prompt|positive_prompt|negative|negative_prompt|cfg|guidance_scale|seed|ratio|aspect_ratio|width|height|size)\}/gi,
+            /\{(prompt|positive_prompt|negative|negative_prompt|cfg|guidance_scale|seed|steps|lora_strength|auto_trigger|ratio|aspect_ratio|width|height|size)\}/gi,
             (_, key: string) => {
                 const k = key.toLowerCase();
                 if (k === 'cfg' || k === 'guidance_scale') return '7';
+                if (k === 'steps') return '30';
                 if (k === 'seed') return '42';
+                if (k === 'lora_strength') return '0.7';
+                if (k === 'auto_trigger') return 'true';
                 if (k === 'width' || k === 'height') return '1024';
                 if (k === 'ratio' || k === 'aspect_ratio') return '1:1';
                 if (k === 'size') return '1024x1024';
@@ -565,7 +640,7 @@ const validateHeadersTemplate = (headers: string): string | null => {
     if (!trimmed || !trimmed.startsWith('{')) return null;
 
     const sampleReplaced = trimmed.replace(
-        /\{(prompt|positive_prompt|negative|negative_prompt|cfg|guidance_scale|seed|ratio|aspect_ratio|width|height|size)\}/gi,
+        /\{(prompt|positive_prompt|negative|negative_prompt|cfg|guidance_scale|seed|steps|lora_strength|auto_trigger|ratio|aspect_ratio|width|height|size)\}/gi,
         'sample'
     );
     try {
@@ -670,14 +745,14 @@ const restoreColabModels = () => {
         toast.add({
             severity: 'success',
             summary: 'Restored',
-            detail: `Added ${added} ColabImageAPI model(s)`,
+            detail: 'Restored Colab JANKU v5 + Pepper0 preset',
             life: 2500,
         });
     } else {
         toast.add({
             severity: 'info',
             summary: 'Already Present',
-            detail: 'All 3 ColabImageAPI models are already configured',
+            detail: 'Colab JANKU v5 + Pepper0 is already configured',
             life: 2500,
         });
     }
@@ -986,11 +1061,12 @@ const restoreColabModels = () => {
                 <!-- Section: Local ColabImageAPI -->
                 <section v-else-if="activeSection === 'colab'" class="moss-settings">
                     <div class="section-header">
-                        <h3>Local ColabImageAPI (:2504 / :2505 / :2506)</h3>
+                        <h3>Local ColabImageAPI (:2504)</h3>
                         <p class="builtin-intro">
-                            Runs <code>zimage_colab_api.py</code>, <code>qwen_colab_api.py</code>, and
-                            <code>minimax_h3_colab_api.py</code> headlessly in the background without opening CMD windows.
-                            Startup logs are stored temporarily and deleted automatically once the server responds ready.
+                            Runs <code>pepper0_colab_api.py</code> (<code>JANKU v5</code> +
+                            <code>Pepper0 Illustrious v1.1 LoRA</code>) silently on ephemeral Colab T4 storage
+                            (<code>/content/pepper0_runtime</code>). Uses lazy weight loading by default with eager
+                            preload fallback; startup logs are removed automatically once ready.
                         </p>
                     </div>
 
@@ -998,7 +1074,7 @@ const restoreColabModels = () => {
                         <label>ColabImageAPI Repository Folder</label>
                         <div class="moss-inline-row">
                             <InputText v-model="colabRepoDraft" class="flex-1 mono-input"
-                                placeholder="e.g. e:\tmp\colabimageapi" />
+                                placeholder="e.g. e:\tmp\perchance-t2i-desktop-fork\colabimageapi" />
                             <Button label="Save Folder" size="small" severity="secondary" @click="handleSaveColabPath" />
                         </div>
                     </div>
@@ -1006,21 +1082,30 @@ const restoreColabModels = () => {
                     <div class="moss-inline-row">
                         <ToggleSwitch v-model="modelsStore.colabSharedSession" />
                         <span class="hint">
-                            Share one Google Colab T4 VM across all 3 models (<code>--session shared-colab-gpu --keep-session</code>, no extra GPU cost)
+                            Reuse one shared Google Colab T4 VM (<code>--session shared-colab-gpu --keep-session</code>)
+                        </span>
+                    </div>
+
+                    <div class="moss-inline-row">
+                        <ToggleSwitch v-model="modelsStore.colabPreloadWeights" />
+                        <span class="hint">
+                            Eager preload weights on startup (fallback; lazy by default)
                         </span>
                     </div>
 
                     <div class="toolbar">
-                        <Button label="Start All (3 Models)" icon="pi pi-play" size="small"
-                            :loading="modelsStore.colabStartingAll" @click="handleStartAllColab" />
-                        <Button label="Stop All" icon="pi pi-stop" size="small" severity="danger" outlined
-                            @click="handleStopAllColab" />
+                        <Button label="Start Server" icon="pi pi-play" size="small"
+                            :loading="modelsStore.colabStartingAll" @click="handleStartColabServer" />
+                        <Button label="Stop" icon="pi pi-stop" size="small" severity="danger" outlined
+                            @click="handleStopColabServer" />
                         <Button label="Check Health" icon="pi pi-heart" size="small" severity="secondary" outlined
                             @click="handleCheckAllColabHealth" />
+                        <Button label="Preload Weights" icon="pi pi-bolt" size="small" severity="secondary" outlined
+                            :loading="colabPreloading" @click="handlePreloadColabWeights" />
                     </div>
 
                     <DataTable :value="colabServerRows" size="small">
-                        <Column field="name" header="Model Server" style="min-width: 11rem;" />
+                        <Column field="name" header="Model Server" style="min-width: 12rem;" />
                         <Column header="Port" style="width: 6rem;">
                             <template #body="{ data }">
                                 <code>:{{ data.port }}</code>
@@ -1049,11 +1134,36 @@ const restoreColabModels = () => {
                     </small>
 
                     <div class="section-divider"></div>
+
+                    <div class="form-field">
+                        <div class="label-with-tools">
+                            <label>Civitai API Token (<code>CIVITAI_API_TOKEN</code>)</label>
+                            <Tag :value="civitaiTokenSourceLabel"
+                                :severity="modelsStore.civitaiTokenStatus.configured ? 'success' : 'warn'"
+                                data-testid="civitai-token-status" />
+                        </div>
+                        <div class="moss-inline-row">
+                            <InputText v-model="civitaiTokenInput" type="password" autocomplete="off"
+                                class="flex-1 mono-input" data-testid="civitai-token-input"
+                                placeholder="Paste Civitai API token (optional if CIVITAI_API_TOKEN env is set)" />
+                            <Button label="Save Key" icon="pi pi-key" size="small" @click="handleSaveCivitaiToken" />
+                            <Button label="Clear" icon="pi pi-trash" size="small" severity="danger" outlined
+                                :disabled="!modelsStore.civitaiTokenStatus.configured"
+                                @click="handleClearCivitaiToken" />
+                        </div>
+                        <small class="hint">
+                            Headless Colab (<code>google-colab-cli</code>) cannot read browser
+                            <code>google.colab.userdata</code> secrets directly, so the token is passed ephemerally from
+                            Windows Credential Manager and cleared after LoRA verification.
+                        </small>
+                    </div>
+
+                    <div class="section-divider"></div>
                     <div class="custom-endpoints-subsection">
                         <div class="subsection-heading">Custom HTTP endpoints (ColabImageAPI presets &amp; REST APIs)</div>
                         <div class="toolbar">
                             <Button label="New Model" icon="pi pi-plus" size="small" @click="openAddDialog" />
-                            <Button label="Restore ColabImageAPI Models" icon="pi pi-refresh" size="small" severity="secondary"
+                            <Button label="Restore Colab Preset" icon="pi pi-refresh" size="small" severity="secondary"
                                 outlined @click="restoreColabModels" />
                         </div>
 
@@ -1105,7 +1215,7 @@ const restoreColabModels = () => {
 
                         <div v-else class="empty-state">
                             <i class="pi pi-server"></i>
-                            <p>No custom models yet. Create one or restore the ColabImageAPI presets.</p>
+                            <p>No custom models yet. Create one or restore the Colab JANKU v5 + Pepper0 preset.</p>
                         </div>
                     </div>
                 </section>
@@ -1171,7 +1281,7 @@ const restoreColabModels = () => {
             <div class="form-row">
                 <div class="form-field flex-1">
                     <label>Model Name</label>
-                    <InputText v-model="editingModel.name" fluid placeholder="e.g. Colab Z-Image-Turbo" />
+                    <InputText v-model="editingModel.name" fluid placeholder="e.g. Colab JANKU v5 + Pepper0" />
                 </div>
                 <div class="form-field cfg-mult-field">
                     <label>CFG Multiplier</label>
@@ -1218,10 +1328,10 @@ const restoreColabModels = () => {
                 </div>
                 <Textarea ref="payloadTextareaRef" v-model="editingModel.payload" rows="7" fluid class="mono-input"
                     :disabled="editingModel.method === 'GET'"
-                    placeholder='{"prompt": "{prompt}", "negative_prompt": "{negative}", "cfg": {cfg}, "seed": {seed}, "aspect_ratio": "{ratio}"}' />
+                    placeholder='{"positive_prompt": "{prompt}", "negative_prompt": "{negative}", "steps": {steps}, "cfg": {cfg}, "seed": {seed}, "lora_strength": {lora_strength}, "auto_trigger": {auto_trigger}}' />
                 <small class="hint">
-                    Supported variables: {prompt}, {negative}, {cfg}, {seed}, {ratio} (1:1, 16:9, 9:16), {width},
-                    {height}, {size}
+                    Supported variables: {prompt}, {negative}, {cfg}, {steps}, {seed}, {lora_strength}, {auto_trigger},
+                    {ratio} (1:1, 16:9, 9:16), {width}, {height}, {size}
                 </small>
             </div>
 

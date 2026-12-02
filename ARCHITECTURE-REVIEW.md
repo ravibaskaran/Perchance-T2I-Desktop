@@ -206,3 +206,17 @@ Design reference: `docs/scratchpad-design.md`.
 - Rust unit tests cover PNG chunk round-trips, sidecar parsing, netstat port parsing and Gradio info/URL parsing (inside the respective modules).
 - `[profile.release]` in `src-tauri/Cargo.toml`: `opt-level = 3`, `lto = "thin"`, `codegen-units = 1`, `panic = "abort"`, `strip = "symbols"`.
 - Host-optimized Windows 11 build: `$env:RUSTFLAGS="-C target-cpu=native"; npm run tauri build` (targets `znver5` on an AMD Ryzen AI 7 350). Output: `src-tauri/target/release/perchance-t2i.exe` and installers under `src-tauri/target/release/bundle/`.
+
+---
+
+## 6. Implemented Diffusers Colab Bridge (`colabimageapi/pepper0_colab_api.py`)
+
+Design & implementation record: [`docs/pepper0-colab-plan.md`](docs/pepper0-colab-plan.md).
+
+The three legacy `sd-cli` GGUF bridges (`2504`-`2506`) were removed and replaced inside [`colabimageapi/`](colabimageapi/) in this repository (`ravibaskaran/Perchance-T2I-Desktop`). The single FastAPI bridge (`pepper0_colab_api.py` on `:2504`) runs the verified **`pepper0-prod`** Diffusers stack (`John6666/janku-v5-nsfw-trained-noobai-rou-wei-illustrious-xl-v50-sdxl` + `Pepper0 Illustrious v1.1` LoRA, `float16`, CPU offload, `EulerAncestralDiscreteScheduler`, `1024x1024`, `30` steps, `CFG 5.0`, LoRA strength `0.7`, auto-prepended `pepper0` trigger) inside ephemeral Colab `/content/pepper0_runtime` storage.
+
+Key implemented behaviors:
+- **Monorepo placement & path resolution**: `colab.rs` auto-detects `<repo>/colabimageapi` (`colab_default_repo_path`), with `.venv/` and `outputs/` gitignored.
+- **Lazy by default, eager fallback**: `:2504` boots quickly and warms `DiffusionPipeline` on first generation, with `--preload-weights` / `POST /api/bootstrap?preload=true` fallback and Xet-to-HTTP download fallback.
+- **Credential isolation**: Because `google-colab-cli` does not support browser `google.colab.userdata` RPC in headless sessions, `CIVITAI_API_TOKEN` is stored in Windows Credential Manager (`secrets.rs`, managed in `ModelManager.vue`) and passed ephemerally to `pepper0_colab_api.py` via child process env.
+- **Data-preserving migration**: `modelsStore.ts` (`migrateLegacyColabModels`) swaps only the 3 retired preset IDs for `colab-pepper0-janku` while keeping custom HTTP endpoints, `promptGroups`, IndexedDB images, Scratchpad, and legacy history labels (`LEGACY_COLAB_MODEL_NAMES`) intact; `ControlPanel.vue` exposes `CFG`, `Steps`, `LoRA Strength`, and `Auto pepper0 trigger` controls.

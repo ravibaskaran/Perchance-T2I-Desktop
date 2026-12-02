@@ -1,5 +1,9 @@
+use crate::secrets::{
+    clear_token, get_token_status, resolve_token, set_token, TokenStatus, CIVITAI_SPEC,
+};
 use serde::Serialize;
 use std::collections::{HashMap, VecDeque};
+use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Write};
 #[cfg(target_os = "windows")]
@@ -8,12 +12,16 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 pub const SHARED_COLAB_SESSION: &str = "shared-colab-gpu";
+pub const DEFAULT_COLAB_SCRIPT: &str = "run_pepper0_colab_api.bat";
+pub const PEPPER0_COLAB_PY: &str = "pepper0_colab_api.py";
+pub const PEPPER0_COLAB_PORT: u16 = 2504;
+const DEV_COLAB_REPO_FALLBACK: &str = r"E:\tmp\perchance-t2i-desktop-fork\colabimageapi";
 const STARTUP_TAIL_CAP: usize = 12;
 
 #[derive(Default)]
@@ -83,7 +91,8 @@ impl ColabProcessState {
     }
 
     pub fn stop_all(&self) {
-        let mut ports: Vec<u16> = vec![2504, 2505, 2506];
+        // Sweep active Pepper0 port (2504) plus legacy ports (2505, 2506) so stray old listeners never linger.
+        let mut ports: Vec<u16> = vec![PEPPER0_COLAB_PORT, 2505, 2506];
         if let Ok(guard) = self.children.lock() {
             for &p in guard.keys() {
                 if !ports.contains(&p) {
@@ -187,12 +196,110 @@ pub struct ColabStatusEvent {
 }
 
 pub fn resolve_colab_script_target(script_name: &str) -> Result<(&'static str, u16), String> {
-    match script_name.trim() {
-        "run_zimage_colab_api.bat" => Ok(("zimage_colab_api.py", 2504)),
-        "run_qwen_colab_api.bat" => Ok(("qwen_colab_api.py", 2505)),
-        "run_minimax_h3_colab_api.bat" => Ok(("minimax_h3_colab_api.py", 2506)),
-        other => Err(format!("Unsupported Colab launch script: {other}")),
+    let trimmed = script_name.trim();
+    if trimmed.is_empty() || trimmed == DEFAULT_COLAB_SCRIPT {
+        Ok((PEPPER0_COLAB_PY, PEPPER0_COLAB_PORT))
+    } else {
+        Err(format!("Unsupported Colab launch script: {trimmed}"))
     }
+}
+
+fn strip_unc_prefix(path: &Path) -> PathBuf {
+    let value = path.to_string_lossy();
+    if let Some(stripped) = value.strip_prefix(r"\\?\") {
+        PathBuf::from(stripped)
+    } else {
+        path.to_path_buf()
+    }
+}
+
+fn is_valid_colab_repo_dir(dir: &Path) -> bool {
+    dir.is_dir() && dir.join(PEPPER0_COLAB_PY).is_file()
+}
+
+fn normalize_valid_repo_dir(dir: &Path) -> PathBuf {
+    fs::canonicalize(dir)
+        .map(|p| strip_unc_prefix(&p))
+        .unwrap_or_else(|_| strip_unc_prefix(dir))
+}
+
+fn resolve_colab_repo_dir_from_candidates(
+    configured: Option<&str>,
+    candidates: &[PathBuf],
+) -> Option<PathBuf> {
+    if let Some(raw) = configured.map(str::trim).filter(|s| !s.is_empty()) {
+        let candidate = Path::new(raw);
+        if is_valid_colab_repo_dir(candidate) {
+            return Some(normalize_valid_repo_dir(candidate));
+        }
+    }
+
+    for candidate in candidates {
+        if is_valid_colab_repo_dir(candidate) {
+            return Some(normalize_valid_repo_dir(candidate));
+        }
+    }
+
+    None
+}
+
+pub fn resolve_colab_repo_dir(app: &AppHandle, configured: Option<&str>) -> Option<PathBuf> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(cwd) = std::env::current_dir() {
+        candidates.push(cwd.join("colabimageapi"));
+        candidates.push(cwd.join("..").join("colabimageapi"));
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(exe_dir) = exe.parent() {
+            candidates.push(exe_dir.join("colabimageapi"));
+        }
+    }
+    if let Ok(resource_dir) = app.path().resource_dir() {
+        candidates.push(resource_dir.join("colabimageapi"));
+    }
+    candidates.push(PathBuf::from(DEV_COLAB_REPO_FALLBACK));
+
+    resolve_colab_repo_dir_from_candidates(configured, &candidates)
+}
+
+#[tauri::command]
+pub fn colab_default_repo_path(app: AppHandle) -> Option<String> {
+    resolve_colab_repo_dir(&app, None).map(|p| p.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+pub fn civitai_token_status(app: AppHandle) -> TokenStatus {
+    get_token_status(&app, &CIVITAI_SPEC)
+}
+
+#[tauri::command]
+pub fn civitai_set_token(app: AppHandle, token: String) -> Result<TokenStatus, String> {
+    set_token(&app, &CIVITAI_SPEC, token)
+}
+
+#[tauri::command]
+pub fn civitai_clear_token(app: AppHandle) -> TokenStatus {
+    clear_token(&app, &CIVITAI_SPEC)
+}
+
+pub fn build_colab_cli_args(
+    script_path: &Path,
+    shared_session: bool,
+    preload_weights: bool,
+) -> Vec<OsString> {
+    let mut args = vec![
+        OsString::from("-u"),
+        script_path.as_os_str().to_os_string(),
+    ];
+    if shared_session {
+        args.push(OsString::from("--session"));
+        args.push(OsString::from(SHARED_COLAB_SESSION));
+        args.push(OsString::from("--keep-session"));
+    }
+    if preload_weights {
+        args.push(OsString::from("--preload-weights"));
+    }
+    args
 }
 
 type TempLogHolder = Arc<Mutex<Option<(File, PathBuf)>>>;
@@ -350,12 +457,14 @@ fn spawn_pipe_reader<R: std::io::Read + Send + 'static>(
 pub async fn colab_start_server(
     app: AppHandle,
     state: State<'_, ColabProcessState>,
-    repo_path: String,
-    script_name: String,
+    repo_path: Option<String>,
+    script_name: Option<String>,
     shared_session: Option<bool>,
+    preload_weights: Option<bool>,
 ) -> Result<ColabStartResult, String> {
-    let (py_script, port) = resolve_colab_script_target(&script_name)?;
+    let (py_script, port) = resolve_colab_script_target(script_name.as_deref().unwrap_or(""))?;
     let use_shared = shared_session.unwrap_or(true);
+    let use_preload = preload_weights.unwrap_or(false);
 
     if probe_local_health(port).await {
         return Ok(ColabStartResult {
@@ -377,10 +486,18 @@ pub async fn colab_start_server(
         });
     }
 
-    let dir = Path::new(repo_path.trim());
-    if !dir.is_dir() {
-        return Err(format!("ColabImageAPI folder not found: '{}'", dir.display()));
-    }
+    let dir = resolve_colab_repo_dir(&app, repo_path.as_deref()).ok_or_else(|| {
+        match repo_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(raw) => format!(
+                "ColabImageAPI folder containing '{}' not found at '{}' or standard locations.",
+                py_script, raw
+            ),
+            None => format!(
+                "ColabImageAPI folder containing '{}' not found in standard locations.",
+                py_script
+            ),
+        }
+    })?;
     let script_path = dir.join(py_script);
     if !script_path.is_file() {
         return Err(format!(
@@ -411,13 +528,11 @@ pub async fn colab_start_server(
     }
 
     let mut cmd = Command::new(&python_exe);
-    cmd.arg("-u").arg(&script_path);
-    if use_shared {
-        cmd.arg("--session")
-            .arg(SHARED_COLAB_SESSION)
-            .arg("--keep-session");
+    cmd.args(build_colab_cli_args(&script_path, use_shared, use_preload));
+    if let Some((token, _source)) = resolve_token(&app, &CIVITAI_SPEC) {
+        cmd.env("CIVITAI_API_TOKEN", token.expose());
     }
-    cmd.current_dir(dir)
+    cmd.current_dir(&dir)
         .env("PYTHONIOENCODING", "utf-8")
         .env("PYTHONUNBUFFERED", "1")
         .stdin(Stdio::null())
@@ -526,22 +641,150 @@ pub fn colab_running_ports(state: State<'_, ColabProcessState>) -> Vec<u16> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            let stamp = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|v| v.as_nanos())
+                .unwrap_or(0);
+            let dir = std::env::temp_dir().join(format!("perchance-colab-test-{label}-{stamp}"));
+            fs::create_dir_all(&dir).expect("create temp dir");
+            TempDir(dir)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
 
     #[test]
     fn resolves_valid_colab_scripts_and_rejects_unknown() {
         assert_eq!(
-            resolve_colab_script_target("run_zimage_colab_api.bat").unwrap(),
-            ("zimage_colab_api.py", 2504)
+            resolve_colab_script_target("run_pepper0_colab_api.bat").unwrap(),
+            ("pepper0_colab_api.py", 2504)
         );
         assert_eq!(
-            resolve_colab_script_target("run_qwen_colab_api.bat").unwrap(),
-            ("qwen_colab_api.py", 2505)
+            resolve_colab_script_target("").unwrap(),
+            ("pepper0_colab_api.py", 2504)
         );
         assert_eq!(
-            resolve_colab_script_target("run_minimax_h3_colab_api.bat").unwrap(),
-            ("minimax_h3_colab_api.py", 2506)
+            resolve_colab_script_target("   ").unwrap(),
+            ("pepper0_colab_api.py", 2504)
         );
+        assert!(resolve_colab_script_target("run_zimage_colab_api.bat").is_err());
+        assert!(resolve_colab_script_target("run_qwen_colab_api.bat").is_err());
+        assert!(resolve_colab_script_target("run_minimax_h3_colab_api.bat").is_err());
         assert!(resolve_colab_script_target("evil.bat").is_err());
+    }
+
+    #[test]
+    fn civitai_spec_matches_expected_credential_metadata() {
+        assert_eq!(CIVITAI_SPEC.service, "perchance-t2i-desktop.civitai");
+        assert_eq!(CIVITAI_SPEC.user, "api_key");
+        assert_eq!(CIVITAI_SPEC.fallback_filename, "civitai_credentials.json");
+        assert_eq!(CIVITAI_SPEC.json_field, "civitai_api_key");
+        assert_eq!(
+            CIVITAI_SPEC.env_vars,
+            &[("CIVITAI_API_TOKEN", "env_civitai_api_token")]
+        );
+    }
+
+    #[test]
+    fn auto_repo_detection_prefers_valid_configured_and_skips_legacy_dirs() {
+        let root = TempDir::new("repo-detect");
+        let legacy_dir = root.path().join("legacy_colabimageapi");
+        let valid_candidate = root.path().join("bundled_colabimageapi");
+        let valid_configured = root.path().join("custom_colabimageapi");
+        fs::create_dir_all(&legacy_dir).unwrap();
+        fs::create_dir_all(&valid_candidate).unwrap();
+        fs::create_dir_all(&valid_configured).unwrap();
+
+        // Legacy folder lacks pepper0_colab_api.py
+        fs::write(legacy_dir.join("zimage_colab_api.py"), b"# legacy").unwrap();
+        fs::write(valid_candidate.join("pepper0_colab_api.py"), b"# pepper0").unwrap();
+        fs::write(valid_configured.join("pepper0_colab_api.py"), b"# custom pepper0").unwrap();
+
+        let candidates = vec![legacy_dir.clone(), valid_candidate.clone()];
+
+        // Configured path lacking pepper0_colab_api.py is ignored in favor of valid candidate
+        let resolved_from_legacy = resolve_colab_repo_dir_from_candidates(
+            Some(&legacy_dir.to_string_lossy()),
+            &candidates,
+        )
+        .expect("should fall back to valid candidate");
+        assert_eq!(
+            resolved_from_legacy,
+            normalize_valid_repo_dir(&valid_candidate)
+        );
+
+        // Valid configured path takes precedence over candidates
+        let resolved_from_configured = resolve_colab_repo_dir_from_candidates(
+            Some(&valid_configured.to_string_lossy()),
+            &candidates,
+        )
+        .expect("should use valid configured path");
+        assert_eq!(
+            resolved_from_configured,
+            normalize_valid_repo_dir(&valid_configured)
+        );
+
+        // None when neither configured nor candidates contain pepper0_colab_api.py
+        assert!(resolve_colab_repo_dir_from_candidates(None, &[legacy_dir]).is_none());
+    }
+
+    #[test]
+    fn build_colab_cli_args_formats_session_and_preload_flags() {
+        let script = Path::new("pepper0_colab_api.py");
+
+        assert_eq!(
+            build_colab_cli_args(script, true, false),
+            vec![
+                OsString::from("-u"),
+                OsString::from("pepper0_colab_api.py"),
+                OsString::from("--session"),
+                OsString::from("shared-colab-gpu"),
+                OsString::from("--keep-session"),
+            ]
+        );
+
+        assert_eq!(
+            build_colab_cli_args(script, true, true),
+            vec![
+                OsString::from("-u"),
+                OsString::from("pepper0_colab_api.py"),
+                OsString::from("--session"),
+                OsString::from("shared-colab-gpu"),
+                OsString::from("--keep-session"),
+                OsString::from("--preload-weights"),
+            ]
+        );
+
+        assert_eq!(
+            build_colab_cli_args(script, false, true),
+            vec![
+                OsString::from("-u"),
+                OsString::from("pepper0_colab_api.py"),
+                OsString::from("--preload-weights"),
+            ]
+        );
+
+        assert_eq!(
+            build_colab_cli_args(script, false, false),
+            vec![
+                OsString::from("-u"),
+                OsString::from("pepper0_colab_api.py"),
+            ]
+        );
     }
 
     #[test]

@@ -10,7 +10,11 @@ import {
     parseFreeLlmCatalogImport,
     normalizeFreeLlmUrlInput,
 } from '../../stores/freellmStore';
-import { useModelsStore } from '../../stores/modelsStore';
+import {
+    useModelsStore,
+    COLAB_PEPPER0_MODEL_ID,
+    LEGACY_COLAB_MODEL_NAMES,
+} from '../../stores/modelsStore';
 import { useGeneratorStore } from '../../stores/generatorStore';
 import * as imageCache from '../imageCache';
 import ControlPanel from '../../components/ControlPanel.vue';
@@ -153,52 +157,80 @@ describe('FreeLLMAPI, headless shared Colab, and scalable provider UI', () => {
         expect(img?.snapshot?.endpointLabel).toBe('cloudflare/@cf/black-forest-labs/flux-1-schnell');
     });
 
-    it('launches Colab servers headlessly with sharedSession=true and serializes cross-port GPU tasks', async () => {
+    it('launches Pepper0 Colab server headlessly on :2504, supports preload fallback, and serializes GPU lock', async () => {
         invokeMock.mockResolvedValue({
-            port: 2505,
+            port: 2504,
             pid: 12345,
             sharedSession: true,
-            message: 'Started qwen_colab_api.py silently on :2505',
+            message: 'Started pepper0_colab_api.py silently on :2504',
         });
 
         const modelsStore = useModelsStore();
-        modelsStore.setColabRepoPath('E:\\tmp\\colabimageapi');
+        modelsStore.setColabRepoPath('E:\\tmp\\pepper0-colab-api');
         modelsStore.colabSharedSession = true;
 
-        await modelsStore.launchColabScript('run_qwen_colab_api.bat');
+        await modelsStore.launchColabScript('run_pepper0_colab_api.bat');
         expect(invokeMock).toHaveBeenCalledWith('colab_start_server', {
-            repoPath: 'E:\\tmp\\colabimageapi',
-            scriptName: 'run_qwen_colab_api.bat',
+            repoPath: 'E:\\tmp\\pepper0-colab-api',
+            scriptName: 'run_pepper0_colab_api.bat',
             sharedSession: true,
+            preloadWeights: false,
         });
-        expect(modelsStore.colabHealth['http://127.0.0.1:2505']).toBe('checking');
+        expect(modelsStore.colabHealth['http://127.0.0.1:2504']).toBe('checking');
 
         invokeMock.mockResolvedValueOnce({
-            port: 2505,
+            port: 2504,
             pid: null,
             sharedSession: true,
             alreadyOnline: true,
-            message: 'Colab server on :2505 is already online.',
+            message: 'Colab server on :2504 is already online.',
         });
-        await modelsStore.launchColabScript('run_qwen_colab_api.bat');
-        expect(modelsStore.colabHealth['http://127.0.0.1:2505']).toBe('online');
+        await modelsStore.launchColabScript('run_pepper0_colab_api.bat', { preloadWeights: true });
+        expect(modelsStore.colabHealth['http://127.0.0.1:2504']).toBe('online');
 
-        // Verify startAllColab orchestrates all 3 models sequentially
+        // Verify startColabServer orchestrates :2504
         invokeMock.mockImplementation(async (cmd: string, args: any) => {
             if (cmd === 'colab_start_server') {
-                const port = args.scriptName.includes('zimage')
-                    ? 2504
-                    : args.scriptName.includes('qwen')
-                    ? 2505
-                    : 2506;
-                return { port, pid: port, sharedSession: true, alreadyOnline: true, message: 'ok' };
+                expect(args.scriptName).toBe('run_pepper0_colab_api.bat');
+                return { port: 2504, pid: 2504, sharedSession: true, alreadyOnline: true, message: 'ok' };
             }
             return [];
         });
-        const summary = await modelsStore.startAllColab();
-        expect(summary).toContain('3/3 Colab servers online');
+        const summary = await modelsStore.startColabServer();
+        expect(summary).toContain(':2504');
+        expect(summary).toContain('online');
 
-        // Verify cross-port GPU lock prevents overlapping tasks
+        // Verify preloadColabWeights() calls POST /api/bootstrap?preload=true first
+        invokeMock.mockImplementation(async (cmd: string, args: any) => {
+            if (cmd === 'custom_http_request' && args.request.url === 'http://127.0.0.1:2504/api/bootstrap?preload=true') {
+                expect(args.request.method).toBe('POST');
+                return { ok: true, status: 200, bodyText: '{"status":"ready"}' };
+            }
+            return [];
+        });
+        const directPreload = await modelsStore.preloadColabWeights();
+        expect(directPreload.ok).toBe(true);
+
+        // Verify preloadColabWeights() falls back to eager restart when /api/bootstrap fails
+        let restartedWithPreload = false;
+        invokeMock.mockImplementation(async (cmd: string, args: any) => {
+            if (cmd === 'custom_http_request' && args.request.url === 'http://127.0.0.1:2504/api/bootstrap?preload=true') {
+                return { ok: false, status: 503, bodyText: 'unavailable' };
+            }
+            if (cmd === 'colab_stop_all') {
+                return undefined;
+            }
+            if (cmd === 'colab_start_server') {
+                restartedWithPreload = Boolean(args.preloadWeights);
+                return { port: 2504, pid: 2504, sharedSession: true, alreadyOnline: true, message: 'restarted' };
+            }
+            return [];
+        });
+        const fallbackPreload = await modelsStore.preloadColabWeights();
+        expect(restartedWithPreload).toBe(true);
+        expect(fallbackPreload.ok).toBe(true);
+
+        // Verify GPU lock prevents overlapping tasks
         let active = 0;
         let maxActive = 0;
         await Promise.all([
@@ -216,6 +248,118 @@ describe('FreeLLMAPI, headless shared Colab, and scalable provider UI', () => {
             }),
         ]);
         expect(maxActive).toBe(1);
+    });
+
+    it('migrates legacy Colab models idempotently, resolves legacy names, and keeps Civitai token out of localStorage', async () => {
+        const modelsStore = useModelsStore();
+        modelsStore.customModels = [
+            {
+                id: 'colab-zimage-turbo',
+                name: 'Colab Z-Image-Turbo',
+                url: 'http://127.0.0.1:2504/api/generate',
+                method: 'POST',
+                headers: '',
+                payload: '{}',
+                responseType: 'json',
+                imageField: 'b64_json',
+                errorField: 'detail',
+                enabled: true,
+                isBuiltIn: false,
+            },
+            {
+                id: 'colab-qwen-image-2-1',
+                name: 'Colab Qwen-Image-2.1',
+                url: 'http://127.0.0.1:2505/api/generate',
+                method: 'POST',
+                headers: '',
+                payload: '{}',
+                responseType: 'json',
+                imageField: 'b64_json',
+                errorField: 'detail',
+                enabled: true,
+                isBuiltIn: false,
+            },
+            {
+                id: 'colab-minimax-h3-image',
+                name: 'Colab MiniMax H3-Image',
+                url: 'http://127.0.0.1:2506/api/generate',
+                method: 'POST',
+                headers: '',
+                payload: '{}',
+                responseType: 'json',
+                imageField: 'b64_json',
+                errorField: 'detail',
+                enabled: true,
+                isBuiltIn: false,
+            },
+            {
+                id: 'user-custom-rest',
+                name: 'My Custom REST',
+                url: 'https://example.com/gen',
+                method: 'POST',
+                headers: '',
+                payload: '{}',
+                responseType: 'json',
+                imageField: 'b64_json',
+                errorField: 'detail',
+                enabled: true,
+                isBuiltIn: false,
+            },
+        ];
+
+        const first = modelsStore.migrateLegacyColabModels();
+        expect(first).toEqual({ removed: 3, added: true });
+        expect(modelsStore.customModels.map((m) => m.id)).toEqual([
+            COLAB_PEPPER0_MODEL_ID,
+            'user-custom-rest',
+        ]);
+
+        // Idempotent second call preserves everything without duplicating
+        const second = modelsStore.migrateLegacyColabModels();
+        expect(second).toEqual({ removed: 0, added: false });
+        expect(modelsStore.customModels).toHaveLength(2);
+
+        // Legacy names remain readable for historical Browse/SavedPromptDock records
+        expect(LEGACY_COLAB_MODEL_NAMES['colab-zimage-turbo']).toBe('Colab Z-Image-Turbo (Legacy)');
+        expect(modelsStore.getModelName('colab-zimage-turbo')).toBe('Colab Z-Image-Turbo (Legacy)');
+        expect(modelsStore.getModelName('colab-qwen-image-2-1')).toBe('Colab Qwen-Image-2.1 (Legacy)');
+        expect(modelsStore.getModelName('colab-minimax-h3-image')).toBe('Colab MiniMax H3-Image (Legacy)');
+
+        // Civitai token status & initColabEnvironment + transient persistence exclusion
+        const secretToken = 'civitai_secret_token_abc123';
+        invokeMock.mockImplementation(async (cmd: string, args: any) => {
+            if (cmd === 'colab_default_repo_path') {
+                return 'E:\\tmp\\pepper0-colab-api';
+            }
+            if (cmd === 'civitai_set_token') {
+                expect(args.token).toBe(secretToken);
+                return { configured: true, source: 'credential_manager', keyringAvailable: true };
+            }
+            if (cmd === 'civitai_token_status') {
+                return { configured: true, source: 'credential_manager', keyringAvailable: true };
+            }
+            if (cmd === 'civitai_clear_token') {
+                return { configured: false, source: 'none', keyringAvailable: true };
+            }
+            return [];
+        });
+
+        modelsStore.setColabRepoPath('E:\\tmp\\colabimageapi');
+        modelsStore.colabPreloadWeights = true;
+        await modelsStore.saveCivitaiToken(secretToken);
+        await modelsStore.initColabEnvironment();
+
+        expect(modelsStore.colabRepoPath).toBe('E:\\tmp\\pepper0-colab-api');
+        expect(modelsStore.civitaiTokenStatus.configured).toBe(true);
+        await nextTick();
+
+        const persistedModels = localStorage.getItem('models') || '';
+        expect(persistedModels).not.toContain(secretToken);
+        expect(persistedModels).not.toContain('civitaiTokenStatus');
+        expect(JSON.parse(persistedModels).colabPreloadWeights).toBe(true);
+
+        await modelsStore.clearCivitaiToken();
+        expect(modelsStore.civitaiTokenStatus.configured).toBe(false);
     });
 
     it('renders cascading provider dropdown and 2-pane settings navigation rail cleanly', async () => {
@@ -252,20 +396,19 @@ describe('FreeLLMAPI, headless shared Colab, and scalable provider UI', () => {
         expect(mm.find('[data-testid="settings-nav-custom"]').exists()).toBe(false);
         expect(mm.find('[data-testid="settings-nav-colab"]').exists()).toBe(true);
         const buttonLabels = mm.findAll('button').map((b) => b.text());
-        expect(buttonLabels).toEqual(expect.arrayContaining(['New Model', 'Restore ColabImageAPI Models']));
-        expect(mm.text()).toContain('Colab Z-Image-Turbo');
-        expect(mm.text()).toContain('Colab Qwen-Image-2.1');
-        expect(mm.text()).toContain('Colab MiniMax H3-Image');
+        expect(buttonLabels).toContain('New Model');
+        expect(buttonLabels.some((l) => l.includes('Restore'))).toBe(true);
+        expect(mm.text()).toContain('Colab JANKU v5 + Pepper0');
     });
 
     it('keeps the Colab status strip compact and prompt textareas at 3/2 rows', async () => {
         invokeMock.mockResolvedValue([2504]);
 
         const modelsStore = useModelsStore();
-        modelsStore.setColabRepoPath('E:\\tmp\\colabimageapi');
+        modelsStore.setColabRepoPath('E:\\tmp\\pepper0-colab-api');
         modelsStore.colabManagedPorts = [2504];
         const genStore = useGeneratorStore();
-        genStore.config.model = 'colab-zimage-turbo';
+        genStore.config.model = COLAB_PEPPER0_MODEL_ID;
 
         const cp = mount(ControlPanel, {
             global: {
@@ -278,7 +421,9 @@ describe('FreeLLMAPI, headless shared Colab, and scalable provider UI', () => {
         const strip = cp.get('[data-testid="colab-status-bar"]');
         expect(strip.text()).toContain('COLAB:');
         const buttonLabels = strip.findAll('button').map((b) => b.text());
-        expect(buttonLabels).toEqual(expect.arrayContaining(['Check', 'Start All', 'Stop All']));
+        expect(buttonLabels).toContain('Check');
+        expect(buttonLabels.some((l) => l.startsWith('Start'))).toBe(true);
+        expect(buttonLabels.some((l) => l.startsWith('Stop'))).toBe(true);
 
         const textareas = cp.findAll('textarea.prompt-input');
         expect(textareas).toHaveLength(2);

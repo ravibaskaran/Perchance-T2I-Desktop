@@ -214,10 +214,10 @@ const handleDownload = async () => {
                 <div v-if="store.selectedImage.errorMessage" class="failed-detail" data-testid="failed-detail">
                     {{ store.selectedImage.errorMessage }}
                 </div>
-                <div v-if="store.selectedImage.errorMessage && /127\.0\.0\.1:250[456]/.test(store.selectedImage.errorMessage)"
+                <div v-if="store.selectedImage.errorMessage && /(?:127\.0\.0\.1|localhost):2504\b/.test(store.selectedImage.errorMessage)"
                     class="failed-hint">
-                    This Colab model requires the local ColabImageAPI server on ports 2504 to 2506. Start it in Manage
-                    Models or switch to another provider.
+                    This Colab model requires the local ColabImageAPI server on port 2504. Start it in Manage
+                    Providers or switch to another provider.
                 </div>
             </div>
 

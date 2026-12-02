@@ -3,14 +3,17 @@ import { ref, computed, watch, onMounted } from 'vue';
 import { getModelSampleImageCapability, useGeneratorStore } from '../stores/generatorStore';
 import {
     useModelsStore,
+    COLAB_PEPPER0_MODEL_ID,
+    COLAB_PEPPER0_PORT,
     getColabOrigin,
+    getColabPortForUrl,
     isColabLocalUrl,
 } from '../stores/modelsStore';
 import { useMossStore } from '../stores/mossStore';
 import { usePollinationsStore } from '../stores/pollinationsStore';
 import { useFreellmStore } from '../stores/freellmStore';
 import { isTauri } from '../utils/saveImage';
-import { isColabMiniMaxModel, resolvePromptStrings } from '../utils/textToImageApi';
+import { resolvePromptStrings } from '../utils/textToImageApi';
 import { normalizeScratchpadSegment, useScratchpadStore } from '../stores/scratchpadStore';
 import * as components from '../constants/promptComponents';
 import {
@@ -81,7 +84,7 @@ onMounted(() => {
     mossStore.initRuntimeState();
     pollinationsStore.initRuntimeState();
     freellmStore.initRuntimeState();
-    void modelsStore.initColabListeners();
+    void modelsStore.initColabEnvironment();
 });
 
 const providerOptions: { label: string; value: ProviderId; badge: string }[] = [
@@ -173,13 +176,71 @@ const mossSeedValue = computed({
 
 const selectedCustomModel = computed(() => modelsStore.getCustomModelById(store.config.model));
 const selectedColabOrigin = computed(() => getColabOrigin(selectedCustomModel.value?.url));
-const selectedColabPort = computed(() => {
-    const url = selectedCustomModel.value?.url || '';
-    if (url.includes(':2504')) return 2504;
-    if (url.includes(':2505')) return 2505;
-    if (url.includes(':2506')) return 2506;
-    return null;
+const selectedColabPort = computed(() => getColabPortForUrl(selectedCustomModel.value?.url));
+const isColabPepper0 = computed(
+    () =>
+        !isMossProvider.value &&
+        !isPollinationsProvider.value &&
+        !isFreellmProvider.value &&
+        (store.config.model === COLAB_PEPPER0_MODEL_ID || selectedColabPort.value === COLAB_PEPPER0_PORT)
+);
+
+const ensurePepper0FieldsInitialized = () => {
+    if (store.config.steps === undefined) store.config.steps = 30;
+    if (store.config.loraStrength === undefined) store.config.loraStrength = 0.7;
+    if (store.config.autoTrigger === undefined) store.config.autoTrigger = true;
+};
+
+const applyPepper0Defaults = () => {
+    store.updateConfig({
+        guidanceScale: 5,
+        width: 1024,
+        height: 1024,
+        steps: 30,
+        loraStrength: 0.7,
+        autoTrigger: true,
+    });
+};
+
+const onProxyModelChange = (event: { value?: string }) => {
+    const nextModel = event?.value ?? store.config.model;
+    if (nextModel === COLAB_PEPPER0_MODEL_ID) {
+        store.config.model = nextModel;
+        applyPepper0Defaults();
+    }
+};
+
+const pepper0Steps = computed({
+    get: () => store.config.steps ?? 30,
+    set: (val: number) => {
+        store.config.steps = val;
+    },
 });
+
+const pepper0LoraStrength = computed({
+    get: () => store.config.loraStrength ?? 0.7,
+    set: (val: number) => {
+        store.config.loraStrength = val;
+    },
+});
+
+const pepper0AutoTrigger = computed({
+    get: () => store.config.autoTrigger ?? true,
+    set: (val: boolean) => {
+        store.config.autoTrigger = val;
+    },
+});
+
+watch(
+    isColabPepper0,
+    (active) => {
+        if (active) {
+            ensurePepper0FieldsInitialized();
+        }
+    },
+    { immediate: true }
+);
+
 const selectedColabHealth = computed(() => {
     const origin = selectedColabOrigin.value;
     return origin ? (modelsStore.colabHealth[origin] || 'unknown') : 'unknown';
@@ -207,9 +268,12 @@ const checkSelectedColabHealth = async () => {
     await modelsStore.checkAllColabHealth();
 };
 
-const startAllColab = async () => {
+const startColab = async () => {
     try {
-        const msg = await modelsStore.startAllColab();
+        if (!modelsStore.colabRepoPath.trim() && isTauri()) {
+            await modelsStore.initColabEnvironment();
+        }
+        const msg = await modelsStore.startColabServer();
         toast.add({ severity: 'success', summary: 'Colab Ready', detail: msg, life: 3500 });
     } catch (e) {
         toast.add({
@@ -221,9 +285,9 @@ const startAllColab = async () => {
     }
 };
 
-const stopAllColab = async () => {
-    await modelsStore.stopAllColab();
-    toast.add({ severity: 'info', summary: 'Stopped All', detail: 'Stopped all Colab servers.', life: 2500 });
+const stopColab = async () => {
+    await modelsStore.stopColabServer();
+    toast.add({ severity: 'info', summary: 'Stopped', detail: 'Stopped Colab server on :2504.', life: 2500 });
 };
 
 const proxyEndpointHint = computed(() => {
@@ -552,16 +616,14 @@ const formattedPreviewNegative = computed(() =>
         <template v-if="!isMossProvider && !isPollinationsProvider && !isFreellmProvider">
             <div class="row">
                 <Select v-model="store.config.model" :options="modelOptions" optionLabel="label" optionValue="value"
-                    :filter="modelOptions.length > 6" placeholder="Model" class="flex-1">
+                    :filter="modelOptions.length > 6" placeholder="Model" class="flex-1"
+                    data-testid="proxy-model-select" @change="onProxyModelChange">
                     <template #option="slotProps">
                         <div class="model-option">
                             <span>{{ slotProps.option.label }}</span>
                             <div class="model-meta">
                                 <Tag v-if="slotProps.option.sfwOnly" value="SFW" severity="warn" class="new-tag" />
                                 <Tag v-else-if="slotProps.option.isNew" value="NEW" severity="success" class="new-tag" />
-                                <Tag
-                                    v-if="isColabMiniMaxModel(slotProps.option.value, modelsStore.getCustomModelById(slotProps.option.value))"
-                                    value="Ref Img" severity="info" class="new-tag" />
                                 <Tag v-if="slotProps.option.isCustom" value="CUSTOM" severity="info" class="new-tag" />
                             </div>
                         </div>
@@ -579,14 +641,25 @@ const formattedPreviewNegative = computed(() =>
                 <div class="flex-1"></div>
                 <Button icon="pi pi-heart" label="Check" size="small" severity="secondary" text
                     :loading="selectedColabHealth === 'checking'" @click="checkSelectedColabHealth" />
-                <Button v-if="modelsStore.colabRepoPath" icon="pi pi-play" label="Start All" size="small"
-                    severity="secondary" outlined :loading="modelsStore.colabStartingAll" @click="startAllColab" />
-                <Button v-if="anyColabActive" icon="pi pi-stop" label="Stop All" size="small" severity="danger" text
-                    @click="stopAllColab" />
+                <Button v-if="selectedColabOrigin" icon="pi pi-play" label="Start" size="small"
+                    severity="secondary" outlined :loading="modelsStore.colabStartingAll" @click="startColab" />
+                <Button v-if="anyColabActive" icon="pi pi-stop" label="Stop" size="small" severity="danger" text
+                    @click="stopColab" />
             </div>
             <div v-if="selectedColabPort && modelsStore.colabLogs[selectedColabPort]" class="hint mono-status-line">
                 {{ modelsStore.colabLogs[selectedColabPort] }}
             </div>
+            <button
+                v-if="isColabPepper0 && !modelsStore.civitaiTokenStatus.configured && isTauri()"
+                type="button"
+                class="colab-token-hint"
+                data-testid="pepper0-civitai-hint"
+                v-tooltip.top="'Configure CIVITAI_API_TOKEN in Local Colab settings'"
+                @click="openModelManager('colab')"
+            >
+                <i class="pi pi-exclamation-triangle"></i>
+                <span>Civitai token missing. Set in Local Colab settings</span>
+            </button>
         </template>
 
         <!-- Pollinations Direct Model & Status -->
@@ -770,13 +843,29 @@ const formattedPreviewNegative = computed(() =>
         <template v-if="!isMossProvider">
             <!-- CFG (Community Proxy / Custom only) -->
             <div class="row" v-if="!isPollinationsProvider && !isFreellmProvider">
-                <span class="hint">CFG {{ store.config.guidanceScale }}</span>
-                <Slider v-model="store.config.guidanceScale" :min="1" :max="20" :step="0.5" class="flex-1" />
+                <span class="hint param-label">CFG {{ store.config.guidanceScale }}</span>
+                <Slider v-model="store.config.guidanceScale" :min="1" :max="20" :step="0.5" class="flex-1"
+                    data-testid="pepper0-cfg-slider" />
             </div>
+
+            <!-- Pepper0 / Colab JANKU v5 Parameters -->
+            <template v-if="isColabPepper0">
+                <div class="row">
+                    <span class="hint param-label">Steps {{ store.config.steps ?? 30 }}</span>
+                    <Slider v-model="pepper0Steps" :min="10" :max="50" :step="1" class="flex-1"
+                        data-testid="pepper0-steps-slider" />
+                </div>
+
+                <div class="row">
+                    <span class="hint param-label">LoRA {{ (store.config.loraStrength ?? 0.7).toFixed(2) }}</span>
+                    <Slider v-model="pepper0LoraStrength" :min="0" :max="1.2" :step="0.05" class="flex-1"
+                        data-testid="pepper0-lora-slider" />
+                </div>
+            </template>
 
             <!-- Count -->
             <div class="row">
-                <label for="count" class="hint" style="cursor: pointer; min-width: 3rem;">Count {{ store.config.count
+                <label for="count" class="hint param-label" style="cursor: pointer;">Count {{ store.config.count
                     }}</label>
                 <Slider v-model="store.config.count" :min="1" :max="isPollinationsProvider || isFreellmProvider ? 8 : 30" :step="1"
                     class="flex-1" />
@@ -788,6 +877,15 @@ const formattedPreviewNegative = computed(() =>
                 <label for="useSeed" class="hint" style="cursor: pointer; min-width: 2rem;">Seed</label>
                 <InputNumber v-model="store.config.seed" :disabled="!store.config.useSeed" :useGrouping="false"
                     :placeholder="store.config.useSeed ? '' : 'Random'" class="flex-1" />
+            </div>
+
+            <!-- Auto pepper0 trigger -->
+            <div v-if="isColabPepper0" class="row pepper0-trigger-row">
+                <Checkbox v-model="pepper0AutoTrigger" :binary="true" inputId="pepper0AutoTrigger"
+                    data-testid="pepper0-auto-trigger" />
+                <label for="pepper0AutoTrigger" class="hint pepper0-trigger-label">
+                    Auto <code>pepper0</code> trigger
+                </label>
             </div>
 
             <div v-if="isPollinationsProvider && pollinationsBlockReason" class="moss-block-text"
@@ -1520,5 +1618,59 @@ const formattedPreviewNegative = computed(() =>
 .moss-progress-text {
     font-size: 0.73rem;
     color: var(--p-primary-300);
+}
+
+.param-label {
+    min-width: 4.5rem;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.pepper0-trigger-row {
+    gap: 0.4rem;
+}
+
+.pepper0-trigger-label {
+    cursor: pointer;
+    color: var(--app-text-muted);
+    user-select: none;
+}
+
+.pepper0-trigger-label code {
+    font-size: 0.72rem;
+    color: var(--app-accent);
+}
+
+.colab-token-hint {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+    width: 100%;
+    padding: 0.22rem 0.45rem;
+    border-radius: 6px;
+    border: 1px solid var(--app-border);
+    background: var(--app-panel);
+    color: var(--app-text-muted);
+    font-size: 0.7rem;
+    line-height: 1.25;
+    text-align: left;
+    cursor: pointer;
+    min-width: 0;
+}
+
+.colab-token-hint i {
+    color: var(--p-yellow-500);
+    flex-shrink: 0;
+}
+
+.colab-token-hint span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.colab-token-hint:hover {
+    background: var(--app-hover);
+    border-color: var(--app-border-strong);
 }
 </style>

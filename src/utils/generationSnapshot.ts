@@ -24,6 +24,8 @@ export interface GenerationSnapshot {
         count: number;
         mode?: MossMode;
         steps?: number;
+        loraStrength?: number;
+        autoTrigger?: boolean;
         scratchpadPositive?: string;
         scratchpadNegative?: string;
         scratchpadPlacement?: ScratchpadPlacement;
@@ -59,6 +61,8 @@ export interface InspectedRecord {
     language?: string;
     mode?: MossMode;
     steps?: number;
+    loraStrength?: number;
+    autoTrigger?: boolean;
     guidanceScale?: number;
     width?: number;
     height?: number;
@@ -138,6 +142,8 @@ export function buildInspectionRecord(
             language: snap.requested.language,
             mode: snap.resolved.effectiveMode ?? snap.requested.mode,
             steps: snap.resolved.effectiveSteps ?? snap.requested.steps,
+            loraStrength: snap.requested.loraStrength,
+            autoTrigger: snap.requested.autoTrigger,
             guidanceScale: snap.resolved.effectiveGuidanceScale,
             width: snap.requested.width,
             height: snap.requested.height,
@@ -176,6 +182,8 @@ export function buildInspectionRecord(
         language: cfg.language,
         mode: cfg.mode,
         steps: cfg.steps,
+        loraStrength: cfg.loraStrength,
+        autoTrigger: cfg.autoTrigger,
         guidanceScale: cfg.guidanceScale,
         width: cfg.width,
         height: cfg.height,
@@ -238,6 +246,9 @@ export function isDraftEqualToRecord(
     if (record.modelId && config.model !== record.modelId) return false;
     if (record.artStyle && config.artStyle !== record.artStyle) return false;
     if (record.language && config.language !== record.language) return false;
+    if (typeof record.steps === 'number' && typeof config.steps === 'number' && config.steps !== record.steps) return false;
+    if (typeof record.loraStrength === 'number' && typeof config.loraStrength === 'number' && Math.abs(config.loraStrength - record.loraStrength) > 0.01) return false;
+    if (typeof record.autoTrigger === 'boolean' && typeof config.autoTrigger === 'boolean' && config.autoTrigger !== record.autoTrigger) return false;
     if (typeof record.guidanceScale === 'number' && Math.abs(config.guidanceScale - record.guidanceScale) > 0.05) return false;
     if (typeof record.width === 'number' && config.width !== record.width) return false;
     if (typeof record.height === 'number' && config.height !== record.height) return false;

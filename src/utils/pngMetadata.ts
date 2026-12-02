@@ -282,6 +282,16 @@ export function buildMetadataEntriesFromSnapshot(
         ['Perchance_Provider', snapshot.endpointLabel],
         ['Perchance_ModelId', snapshot.modelId],
     ];
+    const stepsVal = snapshot.resolved.effectiveSteps ?? snapshot.requested.steps;
+    if (typeof stepsVal === 'number' && Number.isFinite(stepsVal)) {
+        entries.push(['MOSS_Steps', String(stepsVal)]);
+    }
+    if (typeof snapshot.requested.loraStrength === 'number' && Number.isFinite(snapshot.requested.loraStrength)) {
+        entries.push(['Perchance_LoraStrength', String(snapshot.requested.loraStrength)]);
+    }
+    if (typeof snapshot.requested.autoTrigger === 'boolean') {
+        entries.push(['Perchance_AutoTrigger', String(snapshot.requested.autoTrigger)]);
+    }
     if (snapshot.requested.artStyle) {
         entries.push(['Perchance_Style', snapshot.requested.artStyle]);
     }
@@ -332,6 +342,10 @@ export function entriesToInspectedRecord(
 
     const seed = seedRaw !== undefined && /^-?\d+$/.test(seedRaw.trim()) ? parseInt(seedRaw.trim(), 10) : undefined;
     const steps = stepsRaw !== undefined && /^\d+$/.test(stepsRaw.trim()) ? parseInt(stepsRaw.trim(), 10) : undefined;
+    const loraRaw = map.get('Perchance_LoraStrength');
+    const loraStrength = loraRaw !== undefined && loraRaw.trim() !== '' && Number.isFinite(Number(loraRaw)) ? Number(loraRaw) : undefined;
+    const autoTriggerRaw = map.get('Perchance_AutoTrigger');
+    const autoTrigger = autoTriggerRaw === 'true' ? true : autoTriggerRaw === 'false' ? false : undefined;
     const guidanceScale = cfgRaw !== undefined && !Number.isNaN(Number(cfgRaw)) ? Number(cfgRaw) : undefined;
     const placementRaw = map.get('Perchance_ScratchpadPlacement');
 
@@ -355,6 +369,8 @@ export function entriesToInspectedRecord(
         language: map.get('Perchance_Language'),
         mode: modeRaw ? normalizeMossMode(modeRaw) : undefined,
         steps,
+        loraStrength,
+        autoTrigger,
         guidanceScale,
         width,
         height,

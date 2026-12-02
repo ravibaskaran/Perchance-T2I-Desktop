@@ -3,13 +3,31 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { models as builtInModelList, type ModelInfo } from '../constants/models';
 import { isTauri } from '../utils/saveImage';
+import type { MossTokenStatus } from './mossStore';
 
 export type ResponseOutputType = 'json' | 'image';
 export type ColabHealthStatus = 'unknown' | 'checking' | 'online' | 'offline';
 
+export const COLAB_PEPPER0_MODEL_ID = 'colab-pepper0-janku';
+export const COLAB_PEPPER0_SCRIPT = 'run_pepper0_colab_api.bat';
+export const COLAB_PEPPER0_PORT = 2504;
+export const COLAB_PEPPER0_ORIGIN = 'http://127.0.0.1:2504';
+
+export const LEGACY_COLAB_MODEL_IDS = [
+    'colab-zimage-turbo',
+    'colab-qwen-image-2-1',
+    'colab-minimax-h3-image',
+] as const;
+
+export const LEGACY_COLAB_MODEL_NAMES: Record<string, string> = {
+    'colab-zimage-turbo': 'Colab Z-Image-Turbo (Legacy)',
+    'colab-qwen-image-2-1': 'Colab Qwen-Image-2.1 (Legacy)',
+    'colab-minimax-h3-image': 'Colab MiniMax H3-Image (Legacy)',
+};
+
 export function isColabLocalUrl(url?: string): boolean {
     if (!url) return false;
-    return /127\.0\.0\.1:(2504|2505|2506)|localhost:(2504|2505|2506)/i.test(url);
+    return /(?:127\.0\.0\.1|localhost):2504\b/i.test(url);
 }
 
 export function getColabOrigin(url?: string): string | null {
@@ -22,19 +40,13 @@ export function getColabOrigin(url?: string): string | null {
 }
 
 export function getColabScriptForUrl(url?: string): string | null {
-    if (!url) return null;
-    if (url.includes(':2504')) return 'run_zimage_colab_api.bat';
-    if (url.includes(':2505')) return 'run_qwen_colab_api.bat';
-    if (url.includes(':2506')) return 'run_minimax_h3_colab_api.bat';
-    return null;
+    if (!isColabLocalUrl(url)) return null;
+    return COLAB_PEPPER0_SCRIPT;
 }
 
 export function getColabPortForUrl(url?: string): number | null {
-    if (!url) return null;
-    if (url.includes(':2504')) return 2504;
-    if (url.includes(':2505')) return 2505;
-    if (url.includes(':2506')) return 2506;
-    return null;
+    if (!isColabLocalUrl(url)) return null;
+    return COLAB_PEPPER0_PORT;
 }
 
 let colabListenersInitialized = false;
@@ -74,12 +86,12 @@ export interface SelectableModel {
 
 export const MODEL_PRESETS: ModelPreset[] = [
     {
-        id: 'colab-zimage-turbo',
-        label: 'Colab Z-Image-Turbo (:2504)',
+        id: COLAB_PEPPER0_MODEL_ID,
+        label: 'Colab JANKU v5 + Pepper0 (:2504)',
         model: {
-            id: 'colab-zimage-turbo',
-            name: 'Colab Z-Image-Turbo',
-            url: 'http://127.0.0.1:2504/api/generate',
+            id: COLAB_PEPPER0_MODEL_ID,
+            name: 'Colab JANKU v5 + Pepper0',
+            url: `${COLAB_PEPPER0_ORIGIN}/api/generate`,
             method: 'POST',
             headers: JSON.stringify(
                 {
@@ -92,89 +104,25 @@ export const MODEL_PRESETS: ModelPreset[] = [
                 {
                     positive_prompt: '{prompt}',
                     negative_prompt: '{negative}',
-                    aspect_ratio: '{ratio}',
-                    steps: 8,
-                    cfg: 1.0,
-                    seed: '{seed_raw}',
-                    variant: 'Turbo',
-                    quant: 'Q6',
+                    width: '__WIDTH__',
+                    height: '__HEIGHT__',
+                    steps: '__STEPS__',
+                    cfg: '__CFG__',
+                    seed: '__SEED__',
+                    lora_strength: '__LORA_STRENGTH__',
+                    auto_trigger: '__AUTO_TRIGGER__',
                     response_format: 'b64_json',
                 },
                 null,
                 2
-            ).replace('"{seed_raw}"', '{seed}'),
-            responseType: 'json',
-            imageField: 'b64_json',
-            errorField: 'detail',
-            enabled: true,
-        },
-    },
-    {
-        id: 'colab-qwen-image-2-1',
-        label: 'Colab Qwen-Image-2.1 (:2505)',
-        model: {
-            id: 'colab-qwen-image-2-1',
-            name: 'Colab Qwen-Image-2.1',
-            url: 'http://127.0.0.1:2505/api/generate',
-            method: 'POST',
-            headers: JSON.stringify(
-                {
-                    'Content-Type': 'application/json',
-                },
-                null,
-                2
-            ),
-            payload: JSON.stringify(
-                {
-                    positive_prompt: '{prompt}',
-                    negative_prompt: '{negative}',
-                    aspect_ratio: '{ratio}',
-                    steps: 30,
-                    cfg: 6.0,
-                    seed: '{seed_raw}',
-                    quant: 'Q6',
-                    encoder_quant: 'UD-Q4_K_XL',
-                    response_format: 'b64_json',
-                },
-                null,
-                2
-            ).replace('"{seed_raw}"', '{seed}'),
-            responseType: 'json',
-            imageField: 'b64_json',
-            errorField: 'detail',
-            enabled: true,
-        },
-    },
-    {
-        id: 'colab-minimax-h3-image',
-        label: 'Colab MiniMax H3-Image (:2506)',
-        model: {
-            id: 'colab-minimax-h3-image',
-            name: 'Colab MiniMax H3-Image',
-            url: 'http://127.0.0.1:2506/api/generate',
-            method: 'POST',
-            headers: JSON.stringify(
-                {
-                    'Content-Type': 'application/json',
-                },
-                null,
-                2
-            ),
-            payload: JSON.stringify(
-                {
-                    positive_prompt: '{prompt}',
-                    negative_prompt: '{negative}',
-                    aspect_ratio: '{ratio}',
-                    steps: 6,
-                    cfg: 1.0,
-                    seed: '{seed_raw}',
-                    quant: 'Q4',
-                    encoder: 'compact_4b_int8',
-                    response_format: 'b64_json',
-                },
-                null,
-                2
-            ).replace('"{seed_raw}"', '{seed}'),
+            )
+                .replace('"__WIDTH__"', '{width}')
+                .replace('"__HEIGHT__"', '{height}')
+                .replace('"__STEPS__"', '{steps}')
+                .replace('"__CFG__"', '{cfg}')
+                .replace('"__SEED__"', '{seed}')
+                .replace('"__LORA_STRENGTH__"', '{lora_strength}')
+                .replace('"__AUTO_TRIGGER__"', '{auto_trigger}'),
             responseType: 'json',
             imageField: 'b64_json',
             errorField: 'detail',
@@ -199,18 +147,21 @@ export const MODEL_PRESETS: ModelPreset[] = [
             ),
             payload: JSON.stringify(
                 {
-                    model: 'z-image-turbo',
+                    model: 'janku-v5-pepper0',
                     prompt: '{prompt}',
                     negative_prompt: '{negative}',
                     size: '{width}x{height}',
-                    steps: 8,
+                    steps: '{steps_raw}',
                     cfg: '{cfg_raw}',
                     seed: '{seed_raw}',
                     response_format: 'b64_json',
                 },
                 null,
                 2
-            ).replace('"{cfg_raw}"', '{cfg}').replace('"{seed_raw}"', '{seed}'),
+            )
+                .replace('"{steps_raw}"', '{steps}')
+                .replace('"{cfg_raw}"', '{cfg}')
+                .replace('"{seed_raw}"', '{seed}'),
             responseType: 'json',
             imageField: 'data[0].b64_json',
             errorField: 'error.message',
@@ -236,15 +187,25 @@ export const MODEL_PRESETS: ModelPreset[] = [
                 {
                     positive_prompt: '{prompt}',
                     negative_prompt: '{negative}',
-                    aspect_ratio: '{ratio}',
-                    steps: 8,
+                    width: '{width_raw}',
+                    height: '{height_raw}',
+                    steps: '{steps_raw}',
                     cfg: '{cfg_raw}',
                     seed: '{seed_raw}',
+                    lora_strength: '{lora_raw}',
+                    auto_trigger: '{auto_trigger_raw}',
                     response_format: 'image',
                 },
                 null,
                 2
-            ).replace('"{cfg_raw}"', '{cfg}').replace('"{seed_raw}"', '{seed}'),
+            )
+                .replace('"{width_raw}"', '{width}')
+                .replace('"{height_raw}"', '{height}')
+                .replace('"{steps_raw}"', '{steps}')
+                .replace('"{cfg_raw}"', '{cfg}')
+                .replace('"{seed_raw}"', '{seed}')
+                .replace('"{lora_raw}"', '{lora_strength}')
+                .replace('"{auto_trigger_raw}"', '{auto_trigger}'),
             responseType: 'image',
             imageField: '',
             errorField: 'detail',
@@ -253,11 +214,7 @@ export const MODEL_PRESETS: ModelPreset[] = [
     },
 ];
 
-const COLAB_PRESET_IDS = [
-    'colab-zimage-turbo',
-    'colab-qwen-image-2-1',
-    'colab-minimax-h3-image',
-];
+const COLAB_PRESET_IDS: string[] = [COLAB_PEPPER0_MODEL_ID];
 
 function createDefaultColabModels(): CustomModel[] {
     return MODEL_PRESETS
@@ -273,7 +230,9 @@ interface ModelsState {
     customModels: CustomModel[];
     colabRepoPath: string;
     colabSharedSession: boolean;
-    // Transient runtime status for local Colab servers
+    colabPreloadWeights: boolean;
+    // Transient runtime status for local Colab server & Civitai credential
+    civitaiTokenStatus: MossTokenStatus;
     colabHealth: Record<string, ColabHealthStatus>;
     colabStatusDetail: string;
     colabLogs: Record<number, string>;
@@ -288,6 +247,8 @@ export const useModelsStore = defineStore('models', {
         customModels: createDefaultColabModels(),
         colabRepoPath: '',
         colabSharedSession: true,
+        colabPreloadWeights: false,
+        civitaiTokenStatus: { configured: false, source: 'none', keyringAvailable: false },
         colabHealth: {},
         colabStatusDetail: '',
         colabLogs: {},
@@ -338,6 +299,7 @@ export const useModelsStore = defineStore('models', {
             if (builtIn) return builtIn.name;
             const custom = state.customModels.find(m => m.id === id);
             if (custom) return custom.name;
+            if (id in LEGACY_COLAB_MODEL_NAMES) return LEGACY_COLAB_MODEL_NAMES[id];
             if (id === 'turbo') return 'SDXL Turbo (Deprecated)';
             return id;
         },
@@ -402,25 +364,90 @@ export const useModelsStore = defineStore('models', {
             });
         },
 
-        restoreColabPresets(): number {
-            let updated = 0;
-            for (const preset of MODEL_PRESETS) {
-                if (!COLAB_PRESET_IDS.includes(preset.id)) continue;
-                const existing = this.customModels.find(m => m.id === preset.model.id);
-                if (!existing) {
-                    this.addCustomModel({ ...preset.model });
-                    updated++;
-                } else if (existing.payload.includes('"cfg": {cfg}')) {
-                    const defaultCfg = preset.id === 'colab-qwen-image-2-1' ? '6.0' : '1.0';
-                    existing.payload = existing.payload.replace('"cfg": {cfg}', `"cfg": ${defaultCfg}`);
-                    updated++;
-                }
+        migrateLegacyColabModels(): { removed: number; added: boolean } {
+            const legacySet = new Set<string>(LEGACY_COLAB_MODEL_IDS);
+            const before = this.customModels.length;
+            this.customModels = this.customModels.filter(m => !legacySet.has(m.id));
+            const removed = before - this.customModels.length;
+
+            let added = false;
+            const pepper0Preset = MODEL_PRESETS.find(p => p.id === COLAB_PEPPER0_MODEL_ID);
+            if (pepper0Preset && !this.customModels.some(m => m.id === COLAB_PEPPER0_MODEL_ID)) {
+                this.customModels.unshift({
+                    ...pepper0Preset.model,
+                    isBuiltIn: false,
+                });
+                added = true;
             }
-            return updated;
+            return { removed, added };
+        },
+
+        restoreColabPresets(): number {
+            this.migrateLegacyColabModels();
+            const pepper0Preset = MODEL_PRESETS.find(p => p.id === COLAB_PEPPER0_MODEL_ID);
+            if (!pepper0Preset) return 0;
+            const existing = this.customModels.find(m => m.id === pepper0Preset.model.id);
+            if (!existing) {
+                this.addCustomModel({ ...pepper0Preset.model });
+                return 1;
+            }
+            return 0;
         },
 
         setColabRepoPath(repoPath: string) {
             this.colabRepoPath = repoPath.trim();
+        },
+
+        async refreshCivitaiTokenStatus(): Promise<MossTokenStatus> {
+            if (!isTauri()) {
+                this.civitaiTokenStatus = { configured: false, source: 'none', keyringAvailable: false };
+                return this.civitaiTokenStatus;
+            }
+            try {
+                const res = await invoke<MossTokenStatus>('civitai_token_status');
+                this.civitaiTokenStatus = res;
+                return res;
+            } catch {
+                return this.civitaiTokenStatus;
+            }
+        },
+
+        async saveCivitaiToken(raw: string): Promise<MossTokenStatus> {
+            const res = await invoke<MossTokenStatus>('civitai_set_token', { token: raw });
+            this.civitaiTokenStatus = res;
+            return res;
+        },
+
+        async clearCivitaiToken(): Promise<MossTokenStatus> {
+            const res = await invoke<MossTokenStatus>('civitai_clear_token');
+            this.civitaiTokenStatus = res;
+            return res;
+        },
+
+        async initColabEnvironment(): Promise<void> {
+            this.migrateLegacyColabModels();
+
+            const current = this.colabRepoPath.trim();
+            const normalizedCurrent = current.replace(/[\\/]+$/, '').toLowerCase();
+            const pointsToLegacyRepo =
+                normalizedCurrent === 'e:\\tmp\\colabimageapi' ||
+                normalizedCurrent === 'e:/tmp/colabimageapi';
+
+            if (isTauri() && (!current || pointsToLegacyRepo)) {
+                try {
+                    const detected = await invoke<string | null>('colab_default_repo_path');
+                    if (typeof detected === 'string' && detected.trim()) {
+                        this.colabRepoPath = detected.trim();
+                    }
+                } catch {
+                    // Keep existing value if command is unavailable or no repo was auto-detected.
+                }
+            }
+
+            await Promise.all([
+                this.refreshCivitaiTokenStatus(),
+                this.initColabListeners(),
+            ]);
         },
 
         async checkColabHealth(url?: string): Promise<{ ok: boolean; detail: string }> {
@@ -516,14 +543,18 @@ export const useModelsStore = defineStore('models', {
             }
         },
 
-        async launchColabScript(scriptName: string): Promise<string> {
+        async launchColabScript(
+            scriptName: string,
+            options?: { preloadWeights?: boolean }
+        ): Promise<string> {
             if (!isTauri()) {
                 throw new Error('Launching local Colab scripts requires the desktop app.');
             }
             if (!this.colabRepoPath.trim()) {
-                throw new Error('Set your ColabImageAPI folder path first in Manage Providers -> Local Colab.');
+                throw new Error('Set your Colab repo folder path first in Manage Providers -> Local Colab.');
             }
             await this.initColabListeners();
+            const preloadWeights = options?.preloadWeights ?? this.colabPreloadWeights;
             const res = await invoke<{
                 port: number;
                 pid: number | null;
@@ -536,6 +567,7 @@ export const useModelsStore = defineStore('models', {
                     repoPath: this.colabRepoPath.trim(),
                     scriptName,
                     sharedSession: this.colabSharedSession,
+                    preloadWeights,
                 }
             );
             this.colabHealth = {
@@ -547,12 +579,12 @@ export const useModelsStore = defineStore('models', {
             return res.message;
         },
 
-        async startAllColab(): Promise<string> {
+        async startColabServer(options?: { preloadWeights?: boolean }): Promise<string> {
             if (!isTauri()) {
                 throw new Error('Launching local Colab servers requires the desktop app.');
             }
             if (!this.colabRepoPath.trim()) {
-                throw new Error('Set your ColabImageAPI folder path first in Manage Providers -> Local Colab.');
+                throw new Error('Set your Colab repo folder path first in Manage Providers -> Local Colab.');
             }
             if (this.colabStartingAll) {
                 return 'Colab startup sequence is already running.';
@@ -562,38 +594,35 @@ export const useModelsStore = defineStore('models', {
             this.colabStartingAll = true;
             this.colabStartAllCancelled = false;
 
-            const targets = [
-                { port: 2504, script: 'run_zimage_colab_api.bat', label: 'Z-Image-Turbo (:2504)' },
-                { port: 2505, script: 'run_qwen_colab_api.bat', label: 'Qwen-Image-2.1 (:2505)' },
-                { port: 2506, script: 'run_minimax_h3_colab_api.bat', label: 'MiniMax H3 (:2506)' },
-            ];
+            const origin = COLAB_PEPPER0_ORIGIN;
 
             try {
-                for (let idx = 0; idx < targets.length; idx++) {
-                    if (this.colabStartAllCancelled) break;
-                    const t = targets[idx];
-                    const origin = `http://127.0.0.1:${t.port}`;
-                    this.colabStatusDetail = `Starting ${idx + 1}/3: ${t.label}...`;
-                    await this.launchColabScript(t.script);
+                this.colabStatusDetail = 'Starting Colab JANKU v5 + Pepper0 (:2504)...';
+                const launchMsg = await this.launchColabScript(COLAB_PEPPER0_SCRIPT, options);
 
-                    // Wait for this port to reach online (staggered bootstrap avoids shared Colab VM races)
-                    for (let poll = 0; poll < 240; poll++) {
-                        if (this.colabStartAllCancelled) break;
-                        if (this.colabHealth[origin] === 'online') break;
-                        const health = await this.checkColabHealth(origin);
-                        if (health.ok) break;
-                        await new Promise((r) => setTimeout(r, 2500));
-                    }
+                for (let poll = 0; poll < 240; poll++) {
+                    if (this.colabStartAllCancelled) break;
+                    if (this.colabHealth[origin] === 'online') break;
+                    const health = await this.checkColabHealth(origin);
+                    if (health.ok) break;
+                    await new Promise((r) => setTimeout(r, 2500));
                 }
+
                 if (this.colabStartAllCancelled) {
                     return 'Colab startup cancelled.';
                 }
-                const onlineCount = targets.filter((t) => this.colabHealth[`http://127.0.0.1:${t.port}`] === 'online').length;
-                this.colabStatusDetail = `${onlineCount}/3 Colab servers online on shared GPU session.`;
+                const online = this.colabHealth[origin] === 'online';
+                this.colabStatusDetail = online
+                    ? 'Colab JANKU v5 + Pepper0 (:2504) online.'
+                    : (launchMsg || 'Colab server (:2504) did not report online before timeout.');
                 return this.colabStatusDetail;
             } finally {
                 this.colabStartingAll = false;
             }
+        },
+
+        async startAllColab(): Promise<string> {
+            return await this.startColabServer();
         },
 
         async stopColabPort(port: number): Promise<string> {
@@ -608,17 +637,69 @@ export const useModelsStore = defineStore('models', {
             return msg;
         },
 
-        async stopAllColab(): Promise<void> {
+        async stopColabServer(): Promise<void> {
             if (!isTauri()) return;
             this.colabStartAllCancelled = true;
             this.colabStartingAll = false;
             await invoke('colab_stop_all');
             this.colabLogs = {};
-            for (const p of [2504, 2505, 2506]) {
-                this.colabHealth = { ...this.colabHealth, [`http://127.0.0.1:${p}`]: 'offline' };
-            }
-            this.colabStatusDetail = 'Stopped all Colab servers and cleared listeners on :2504/:2505/:2506.';
+            this.colabHealth = { ...this.colabHealth, [COLAB_PEPPER0_ORIGIN]: 'offline' };
+            this.colabStatusDetail = 'Stopped Colab server and cleared listeners on :2504.';
             await this.refreshManagedColabPorts();
+        },
+
+        async stopAllColab(): Promise<void> {
+            await this.stopColabServer();
+        },
+
+        async preloadColabWeights(): Promise<{ ok: boolean; detail: string }> {
+            const bootstrapUrl = `${COLAB_PEPPER0_ORIGIN}/api/bootstrap?preload=true`;
+            this.colabStatusDetail = 'Preloading Colab JANKU v5 + Pepper0 weights on :2504...';
+            let bootstrapDetail = '';
+
+            try {
+                if (isTauri()) {
+                    const res = await invoke<{ ok: boolean; status: number; bodyText?: string | null }>(
+                        'custom_http_request',
+                        {
+                            request: {
+                                url: bootstrapUrl,
+                                method: 'POST',
+                                headers: { 'Content-Type': 'application/json' },
+                                body: null,
+                            },
+                        }
+                    );
+                    if (res.ok) {
+                        this.colabHealth = { ...this.colabHealth, [COLAB_PEPPER0_ORIGIN]: 'online' };
+                        this.colabStatusDetail = 'Colab weights preloaded on :2504.';
+                        return { ok: true, detail: this.colabStatusDetail };
+                    }
+                    bootstrapDetail = res.bodyText?.trim() || `HTTP ${res.status}`;
+                } else {
+                    const resp = await fetch(bootstrapUrl, { method: 'POST' });
+                    if (resp.ok) {
+                        this.colabHealth = { ...this.colabHealth, [COLAB_PEPPER0_ORIGIN]: 'online' };
+                        this.colabStatusDetail = 'Colab weights preloaded on :2504.';
+                        return { ok: true, detail: this.colabStatusDetail };
+                    }
+                    bootstrapDetail = `HTTP ${resp.status}`;
+                }
+            } catch (e) {
+                bootstrapDetail = e instanceof Error ? e.message : String(e);
+            }
+
+            // Eager restart fallback when live /api/bootstrap?preload=true fails or server is offline.
+            if (isTauri() && this.colabRepoPath.trim()) {
+                this.colabStatusDetail = `Bootstrap preload failed (${bootstrapDetail}); restarting :2504 with preloadWeights=true...`;
+                await this.stopColabServer();
+                const startMsg = await this.startColabServer({ preloadWeights: true });
+                const online = this.colabHealth[COLAB_PEPPER0_ORIGIN] === 'online';
+                return { ok: online, detail: startMsg };
+            }
+
+            this.colabStatusDetail = `Colab weight preload failed (${bootstrapDetail}).`;
+            return { ok: false, detail: this.colabStatusDetail };
         },
 
         runWithColabLock<T>(task: () => Promise<T>): Promise<T> {

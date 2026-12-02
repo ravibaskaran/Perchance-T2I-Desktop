@@ -549,50 +549,6 @@ async fn list_sample_folder_images(
     list_sample_folder_images_blocking(&folder_path, include_base64.unwrap_or(false))
 }
 
-#[tauri::command]
-async fn launch_colab_server(repo_path: String, script_name: String) -> Result<String, String> {
-    let allowed = [
-        "run_zimage_colab_api.bat",
-        "run_qwen_colab_api.bat",
-        "run_minimax_h3_colab_api.bat",
-    ];
-    let trimmed_script = script_name.trim();
-    if !allowed.contains(&trimmed_script) {
-        return Err(format!("Unsupported Colab launch script: {trimmed_script}"));
-    }
-
-    let dir = Path::new(repo_path.trim());
-    if !dir.is_dir() {
-        return Err(format!("ColabImageAPI folder not found: '{}'", dir.display()));
-    }
-    let script_path = dir.join(trimmed_script);
-    if !script_path.is_file() {
-        return Err(format!(
-            "Launch script '{}' not found in '{}'.",
-            trimmed_script,
-            dir.display()
-        ));
-    }
-
-    #[cfg(target_os = "windows")]
-    {
-        Command::new("cmd")
-            .arg("/C")
-            .arg("start")
-            .arg("")
-            .arg(&script_path)
-            .current_dir(dir)
-            .spawn()
-            .map_err(|e| format!("Failed to start '{}': {e}", script_path.display()))?;
-        return Ok(format!("Launched {trimmed_script} in a new terminal window."));
-    }
-
-    #[cfg(not(target_os = "windows"))]
-    {
-        Err("Colab .bat launcher is supported on Windows only.".to_string())
-    }
-}
-
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -613,11 +569,14 @@ pub fn run() {
             custom_http_request,
             read_local_file_base64,
             list_sample_folder_images,
-            launch_colab_server,
+            colab::colab_default_repo_path,
             colab::colab_start_server,
             colab::colab_stop_server,
             colab::colab_stop_all,
             colab::colab_running_ports,
+            colab::civitai_token_status,
+            colab::civitai_set_token,
+            colab::civitai_clear_token,
             moss::moss_token_status,
             moss::moss_set_token,
             moss::moss_clear_token,

@@ -15,9 +15,8 @@ import {
     DEFAULT_POLLINATIONS_MODELS,
     usePollinationsStore,
 } from '../../stores/pollinationsStore';
-import { useModelsStore } from '../../stores/modelsStore';
+import { useModelsStore, COLAB_PEPPER0_MODEL_ID } from '../../stores/modelsStore';
 import { useMossStore } from '../../stores/mossStore';
-import { isColabMiniMaxModel } from '../textToImageApi';
 import * as imageCache from '../imageCache';
 import ControlPanel from '../../components/ControlPanel.vue';
 import StyleManager from '../../components/StyleManager.vue';
@@ -147,18 +146,21 @@ describe('Sample folder reference images', () => {
         expect(selectSampleFilesForBatchItem(['x', 'y'], 5, 10, 'multi-ref')).toEqual(['x', 'y']);
     });
 
-    it('reports capability only for verified image-input models', () => {
+    it('reports capability only for verified Pollinations image-input models and excludes all proxy models', () => {
         const modelsStore = useModelsStore();
         const pollStore = usePollinationsStore();
 
         expect(
-            getModelSampleImageCapability({ provider: 'proxy', model: 'colab-minimax-h3-image' }, modelsStore)
+            getModelSampleImageCapability({ provider: 'proxy', model: COLAB_PEPPER0_MODEL_ID }, modelsStore)
         ).toEqual({
-            supported: true,
-            maxReferenceImages: 1,
-            provider: 'proxy',
-            modelId: 'colab-minimax-h3-image',
+            supported: false,
+            maxReferenceImages: 0,
+            provider: null,
+            modelId: COLAB_PEPPER0_MODEL_ID,
         });
+        expect(
+            getModelSampleImageCapability({ provider: 'proxy', model: 'colab-minimax-h3-image' }, modelsStore)
+        ).toMatchObject({ supported: false, maxReferenceImages: 0, provider: null });
         expect(
             getModelSampleImageCapability({ provider: 'proxy', model: 'colab-zimage-turbo' }, modelsStore)
         ).toMatchObject({ supported: false, maxReferenceImages: 0, provider: null });
@@ -188,25 +190,38 @@ describe('Sample folder reference images', () => {
         expect(pollStore.maxReferenceImages).toBe(0);
     });
 
-    it('limits reference support to the MiniMax H3 Colab bridge', () => {
-        expect(isColabMiniMaxModel('colab-minimax-h3-image')).toBe(true);
-        expect(
-            isColabMiniMaxModel('custom-x', {
-                url: 'http://127.0.0.1:2506/api/generate',
-            } as any)
-        ).toBe(true);
-        expect(
-            isColabMiniMaxModel('custom-x', {
-                url: 'http://127.0.0.1:2504/api/generate',
-            } as any)
-        ).toBe(false);
-        expect(
-            isColabMiniMaxModel('custom-x', {
-                url: 'http://127.0.0.1:2505/api/generate',
-            } as any)
-        ).toBe(false);
-        expect(isColabMiniMaxModel('flux')).toBe(false);
-        expect(isColabMiniMaxModel('zimage')).toBe(false);
+    it('strictly excludes all proxy and custom REST models from sample image folder support', () => {
+        const modelsStore = useModelsStore();
+        modelsStore.addCustomModel({
+            id: 'custom-2506-endpoint',
+            name: 'Custom 2506',
+            url: 'http://127.0.0.1:2506/api/generate',
+            method: 'POST',
+            headers: '',
+            payload: '{}',
+            responseType: 'json',
+            imageField: 'b64_json',
+            errorField: 'detail',
+            enabled: true,
+        });
+
+        for (const model of [
+            COLAB_PEPPER0_MODEL_ID,
+            'colab-minimax-h3-image',
+            'custom-2506-endpoint',
+            'flux',
+            'zimage',
+        ]) {
+            expect(
+                getModelSampleImageCapability({ provider: 'proxy', model }, modelsStore)
+            ).toEqual({
+                supported: false,
+                maxReferenceImages: 0,
+                provider: null,
+                modelId: model,
+            });
+        }
+        expect(getModelSampleImageCapability({ provider: 'moss', model: 'moss-default' }, modelsStore).supported).toBe(false);
     });
 
     it('merges live Pollinations capability into the default model list', async () => {
@@ -289,17 +304,12 @@ describe('Sample folder reference images', () => {
         expect(genStore.sampleFolderFiles).toEqual([]);
     });
 
-    it('sends reference_image_b64 to the MiniMax Colab bridge and records it in the snapshot', async () => {
-        const referenceB64 = 'cmVmZXJlbmNlLWJ5dGVz';
+    it('never sends reference_image_b64 or reads sample folder files for proxy/Colab models', async () => {
         let capturedBody = '';
 
         invokeMock.mockImplementation(async (cmd: string, args: any) => {
             if (cmd === 'list_sample_folder_images') {
                 return [makeEntry('pose.png')];
-            }
-            if (cmd === 'read_local_file_base64') {
-                expect(args.path).toBe('C:\\samples\\pose.png');
-                return referenceB64;
             }
             if (cmd === 'custom_http_request') {
                 capturedBody = args.request.body;
@@ -309,13 +319,13 @@ describe('Sample folder reference images', () => {
         });
 
         vi.spyOn(imageCache, 'saveToCache').mockResolvedValue();
-        vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock-minimax-1');
+        vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock-pepper0-1');
 
         const genStore = useGeneratorStore();
         await genStore.loadSampleFolder('C:\\samples');
 
         genStore.config.provider = 'proxy';
-        genStore.config.model = 'colab-minimax-h3-image';
+        genStore.config.model = COLAB_PEPPER0_MODEL_ID;
         genStore.config.prompt = 'same pose, red jacket';
         genStore.config.negative = '';
         genStore.config.artStyle = 'No Style';
@@ -325,41 +335,14 @@ describe('Sample folder reference images', () => {
 
         const sent = JSON.parse(capturedBody);
         expect(sent.positive_prompt).toBe('same pose, red jacket');
-        expect(sent.reference_image_b64).toBe(referenceB64);
+        expect(sent.reference_image_b64).toBeUndefined();
+        expect(capturedBody).not.toContain('reference_image_b64');
+        expect(invokeMock.mock.calls.some(([cmd]) => cmd === 'read_local_file_base64')).toBe(false);
 
         const image = genStore.selectedImage;
         expect(image?.status).toBe('completed');
-        expect(image?.snapshot?.requested.sampleFolderPath).toBe('C:\\samples');
-        expect(image?.snapshot?.requested.sampleFileNames).toEqual(['pose.png']);
-        expect(JSON.stringify(image?.snapshot)).not.toContain(referenceB64);
-    });
-
-    it('keeps text-only Colab payloads free of reference_image_b64', async () => {
-        let capturedBody = '';
-        invokeMock.mockImplementation(async (cmd: string, args: any) => {
-            if (cmd === 'custom_http_request') {
-                capturedBody = args.request.body;
-                return customHttpOk(JSON.stringify({ b64_json: PNG_1PX }));
-            }
-            return null;
-        });
-
-        vi.spyOn(imageCache, 'saveToCache').mockResolvedValue();
-        vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock-minimax-2');
-
-        const genStore = useGeneratorStore();
-        genStore.config.provider = 'proxy';
-        genStore.config.model = 'colab-minimax-h3-image';
-        genStore.config.prompt = 'text only';
-        genStore.config.negative = '';
-        genStore.config.artStyle = 'No Style';
-        genStore.config.count = 1;
-
-        await genStore.generate();
-
-        expect(capturedBody).not.toContain('reference_image_b64');
-        expect(genStore.selectedImage?.snapshot?.requested.sampleFolderPath).toBeUndefined();
-        expect(invokeMock.mock.calls.some(([cmd]) => cmd === 'read_local_file_base64')).toBe(false);
+        expect(image?.snapshot?.requested.sampleFolderPath).toBeUndefined();
+        expect(image?.snapshot?.requested.sampleFileNames).toBeUndefined();
     });
 
     it('forwards sample images as data URLs to Pollinations image edits', async () => {
@@ -430,20 +413,14 @@ describe('ControlPanel sample folder control', () => {
         await useGeneratorStore().loadSampleFolder(path);
     }
 
-    it('shows the control for the MiniMax H3 bridge with a 1 ref/img cap', async () => {
-        const store = useGeneratorStore();
-        store.config.provider = 'proxy';
-        store.config.model = 'colab-minimax-h3-image';
-
-        const wrapper = await mountControlPanel();
-        const block = wrapper.get('[data-testid="sample-folder-control"]');
-        expect(block.get('[data-testid="sample-folder-cap-badge"]').text()).toBe('1 ref/img');
-        expect(block.get('[data-testid="sample-folder-summary"]').text()).toContain('Sample Folder (Optional)');
-        expect(block.find('[data-testid="sample-folder-clear-btn"]').exists()).toBe(false);
-        expect(block.find('[data-testid="sample-feed-mode"]').exists()).toBe(false);
-    });
-
-    it.each(['colab-zimage-turbo', 'colab-qwen-image-2-1', 'flux', 'zimage'])(
+    it.each([
+        COLAB_PEPPER0_MODEL_ID,
+        'colab-minimax-h3-image',
+        'colab-zimage-turbo',
+        'colab-qwen-image-2-1',
+        'flux',
+        'zimage',
+    ])(
         'hides the control for proxy model %s',
         async (model) => {
             const store = useGeneratorStore();
@@ -520,8 +497,10 @@ describe('ControlPanel sample folder control', () => {
 
     it('picks a folder through the dialog and clears it back to the empty state', async () => {
         const store = useGeneratorStore();
-        store.config.provider = 'proxy';
-        store.config.model = 'colab-minimax-h3-image';
+        const pollStore = usePollinationsStore();
+        pollStore.modelId = 'black-forest-labs/flux.2-klein-4b';
+        pollStore.customModelId = '';
+        store.config.provider = 'pollinations';
         openDialogMock.mockResolvedValue('C:\\samples\\refs');
         invokeMock.mockImplementation(async (cmd: string) => {
             if (cmd === 'list_sample_folder_images') {
@@ -546,7 +525,7 @@ describe('ControlPanel sample folder control', () => {
         expect(block.get('[data-testid="sample-folder-summary"]').attributes('title'))
             .toBe('C:\\samples\\refs');
         expect(block.get('[data-testid="sample-folder-count"]').text()).toBe('2 imgs');
-        expect(block.find('[data-testid="sample-feed-mode"]').exists()).toBe(false);
+        expect(block.find('[data-testid="sample-feed-mode"]').exists()).toBe(true);
 
         await block.get('[data-testid="sample-folder-clear-btn"]').trigger('click');
         await nextTick();
@@ -561,8 +540,10 @@ describe('ControlPanel sample folder control', () => {
 
     it('reports a folder that holds no supported images', async () => {
         const store = useGeneratorStore();
-        store.config.provider = 'proxy';
-        store.config.model = 'colab-minimax-h3-image';
+        const pollStore = usePollinationsStore();
+        pollStore.modelId = 'black-forest-labs/flux.2-klein-4b';
+        pollStore.customModelId = '';
+        store.config.provider = 'pollinations';
 
         await loadFolder([]);
         const wrapper = await mountControlPanel();

@@ -6,9 +6,9 @@ Repo: `E:\tmp\perchance-t2i-desktop-fork` (`v2.0.2`, Windows 11). Direct user in
 
 - **Shell**: Tauri v2 + Rust (`src-tauri/src/`: `lib.rs`, `colab.rs`, `pollinations.rs`, `freellm.rs`, `moss.rs`, `secrets.rs`, `png_meta.rs`).
 - **Frontend**: Vue 3 + TypeScript + Pinia + PrimeVue 4 (`src/`).
-- **Secrets**: Provider tokens live only in Windows Credential Manager via `keyring`. Never persist tokens in `localStorage`, configs, snapshots, or logs.
+- **Secrets**: Provider tokens (`hf`, `pollinations`, `freellm`, `civitai`) live only in Windows Credential Manager via `keyring`. Never persist tokens in `localStorage`, configs, snapshots, or logs.
 - **Providers** (`provider`: `proxy` | `pollinations` | `freellm` | `moss`):
-  - `proxy`: Built-in `zimage` / `flux` worker, custom HTTP endpoints, and local Colab bridges in `E:\tmp\colabimageapi` (`2504` zimage, `2505` qwen, `2506` minimax-h3). Serialize Colab calls via `runWithColabLock` (single shared GPU).
+  - `proxy`: Built-in `zimage` / `flux` worker, custom HTTP endpoints, and the single Diffusers Colab bridge in `colabimageapi/pepper0_colab_api.py` (`:2504`, `JANKU v5 + Pepper0 Illustrious v1.1`). Serialize Colab calls via `runWithColabLock` (single shared GPU).
   - `pollinations`: Authenticated `gen.pollinations.ai` client.
   - `freellm`: `/v1/images/generations` + `/api/media` sync (no negative-prompt support).
   - `moss`: Gradio ZeroGPU (`/gradio_api/info` + `/gradio_api/call/generate` SSE) for MOSS 9-arg and `gradio_generic` profiles.

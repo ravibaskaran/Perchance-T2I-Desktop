@@ -7,8 +7,16 @@ import { localStoragePlugin } from '../persistencePlugin';
 import { models as builtInModels } from '../../constants/models';
 import { usePollinationsStore } from '../../stores/pollinationsStore';
 import { useMossStore, mapGenericGradioArgs } from '../../stores/mossStore';
-import { useModelsStore, isColabLocalUrl, getColabOrigin, getColabScriptForUrl } from '../../stores/modelsStore';
+import {
+    useModelsStore,
+    isColabLocalUrl,
+    getColabOrigin,
+    getColabScriptForUrl,
+    getColabPortForUrl,
+    COLAB_PEPPER0_MODEL_ID,
+} from '../../stores/modelsStore';
 import { useGeneratorStore } from '../../stores/generatorStore';
+import { buildMetadataEntriesFromSnapshot, entriesToInspectedRecord } from '../pngMetadata';
 import * as api from '../textToImageApi';
 import * as imageCache from '../imageCache';
 import ImagePreview from '../../components/ImagePreview.vue';
@@ -59,7 +67,7 @@ describe('Options A, B, C & built-in/custom error diagnostics', () => {
             prompt: 'test portrait',
             negative: '',
             artStyle: 'No Style',
-            model: 'colab-qwen-image-2-1',
+            model: COLAB_PEPPER0_MODEL_ID,
             guidanceScale: 7,
             width: 1024,
             height: 1024,
@@ -71,13 +79,13 @@ describe('Options A, B, C & built-in/custom error diagnostics', () => {
             path: '',
             createdAt: new Date(),
             status: 'failed' as const,
-            errorMessage: 'HTTP Request Failed (custom_http_request): tcp connect error 127.0.0.1:2505',
+            errorMessage: 'HTTP Request Failed (custom_http_request): tcp connect error 127.0.0.1:2504',
             likes: 0,
         };
         genStore.addImageToGroup(group.id, img);
         genStore.selectedGroup = group;
         genStore.selectedImage = img;
-        expect(modelsStore.getCustomModelById('colab-qwen-image-2-1')?.url).toContain(':2505');
+        expect(modelsStore.getCustomModelById(COLAB_PEPPER0_MODEL_ID)?.url).toContain(':2504');
 
         const wrapper = mount(ImagePreview, {
             global: {
@@ -86,7 +94,7 @@ describe('Options A, B, C & built-in/custom error diagnostics', () => {
             },
         });
 
-        expect(wrapper.text()).toContain('tcp connect error 127.0.0.1:2505');
+        expect(wrapper.text()).toContain('tcp connect error 127.0.0.1:2504');
         expect(wrapper.text()).toContain('ColabImageAPI');
     });
 
@@ -173,18 +181,21 @@ describe('Options A, B, C & built-in/custom error diagnostics', () => {
         expect(mossStore.endpointHost).toBe('ravi-flux-test.hf.space');
     });
 
-    it('executes CustomModel batches sequentially and parses Colab local scripts', async () => {
-        expect(isColabLocalUrl('http://127.0.0.1:2505/api/generate')).toBe(true);
-        expect(getColabOrigin('http://127.0.0.1:2505/api/generate')).toBe('http://127.0.0.1:2505');
-        expect(getColabScriptForUrl('http://127.0.0.1:2504/api/generate')).toBe('run_zimage_colab_api.bat');
-        expect(getColabScriptForUrl('http://127.0.0.1:2505/api/generate')).toBe('run_qwen_colab_api.bat');
-        expect(getColabScriptForUrl('http://127.0.0.1:2506/api/generate')).toBe('run_minimax_h3_colab_api.bat');
+    it('executes CustomModel batches sequentially and parses Pepper0 Colab local script on :2504', async () => {
+        expect(isColabLocalUrl('http://127.0.0.1:2504/api/generate')).toBe(true);
+        expect(isColabLocalUrl('http://localhost:2504/api/generate')).toBe(true);
+        expect(isColabLocalUrl('http://127.0.0.1:2505/api/generate')).toBe(false);
+        expect(getColabOrigin('http://127.0.0.1:2504/api/generate')).toBe('http://127.0.0.1:2504');
+        expect(getColabScriptForUrl('http://127.0.0.1:2504/api/generate')).toBe('run_pepper0_colab_api.bat');
+        expect(getColabPortForUrl('http://127.0.0.1:2504/api/generate')).toBe(2504);
+        expect(getColabScriptForUrl('http://127.0.0.1:2505/api/generate')).toBeNull();
+        expect(getColabScriptForUrl('http://127.0.0.1:2506/api/generate')).toBeNull();
 
         const modelsStore = useModelsStore();
         invokeMock.mockResolvedValueOnce({ ok: true, status: 200, bodyText: '{"status":"ok"}' });
-        const health = await modelsStore.checkColabHealth('http://127.0.0.1:2505/api/generate');
+        const health = await modelsStore.checkColabHealth('http://127.0.0.1:2504/api/generate');
         expect(health.ok).toBe(true);
-        expect(modelsStore.colabHealth['http://127.0.0.1:2505']).toBe('online');
+        expect(modelsStore.colabHealth['http://127.0.0.1:2504']).toBe('online');
 
         // Verify sequential execution for CustomModel count = 2 (no concurrent overlap)
         let activeCalls = 0;
@@ -201,11 +212,161 @@ describe('Options A, B, C & built-in/custom error diagnostics', () => {
 
         const genStore = useGeneratorStore();
         genStore.config.provider = 'proxy';
-        genStore.config.model = 'colab-qwen-image-2-1';
+        genStore.config.model = COLAB_PEPPER0_MODEL_ID;
         genStore.config.prompt = 'hi';
         genStore.config.count = 2;
         await genStore.generate();
 
         expect(maxConcurrent).toBe(1);
+    });
+
+    it('substitutes {steps}, {lora_strength}, and {auto_trigger} as unquoted JSON literals and records them in snapshot and PNG metadata', async () => {
+        let capturedBody = '';
+        invokeMock.mockImplementation(async (cmd: string, args: any) => {
+            if (cmd === 'custom_http_request') {
+                capturedBody = args.request.body;
+                return {
+                    status: 200,
+                    statusText: 'OK',
+                    ok: true,
+                    contentType: 'application/json',
+                    bodyBase64: '',
+                    bodyText: JSON.stringify({
+                        b64_json: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
+                    }),
+                };
+            }
+            return null;
+        });
+
+        vi.spyOn(imageCache, 'saveToCache').mockResolvedValue();
+        vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock-pepper0-params');
+
+        const genStore = useGeneratorStore();
+        genStore.config.provider = 'proxy';
+        genStore.config.model = COLAB_PEPPER0_MODEL_ID;
+        genStore.config.prompt = 'anime knight';
+        genStore.config.negative = 'blurry';
+        genStore.config.artStyle = 'No Style';
+        genStore.config.guidanceScale = 5.5;
+        genStore.config.width = 832;
+        genStore.config.height = 1216;
+        genStore.config.steps = 28;
+        genStore.config.loraStrength = 0.85;
+        genStore.config.autoTrigger = false;
+        genStore.config.seed = 42;
+        genStore.config.useSeed = true;
+        genStore.config.count = 1;
+
+        await genStore.generate();
+
+        const parsed = JSON.parse(capturedBody);
+        expect(parsed).toEqual({
+            positive_prompt: 'anime knight',
+            negative_prompt: 'blurry',
+            width: 832,
+            height: 1216,
+            steps: 28,
+            cfg: 5.5,
+            seed: 42,
+            lora_strength: 0.85,
+            auto_trigger: false,
+            response_format: 'b64_json',
+        });
+
+        const img = genStore.selectedImage;
+        expect(img?.status).toBe('completed');
+        expect(img?.snapshot?.requested.steps).toBe(28);
+        expect(img?.snapshot?.resolved.effectiveSteps).toBe(28);
+        expect(img?.snapshot?.requested.loraStrength).toBe(0.85);
+        expect(img?.snapshot?.requested.autoTrigger).toBe(false);
+
+        const metaEntries = buildMetadataEntriesFromSnapshot(img?.snapshot, img ?? null);
+        const inspected = entriesToInspectedRecord(metaEntries);
+        expect(inspected?.steps).toBe(28);
+        expect(inspected?.loraStrength).toBe(0.85);
+        expect(inspected?.autoTrigger).toBe(false);
+    });
+
+    it('performs lazy-to-eager weight preload fallback once when :2504 fails with a bootstrap error', async () => {
+        const modelsStore = useModelsStore();
+        const preloadSpy = vi.spyOn(modelsStore, 'preloadColabWeights').mockResolvedValue({
+            ok: true,
+            detail: 'preloaded',
+        });
+
+        let attempt = 0;
+        vi.spyOn(api, 'generateImage').mockImplementation(async () => {
+            attempt += 1;
+            if (attempt === 1) {
+                throw Object.assign(new Error('503: Pipeline weights not loaded; run bootstrap'), { httpStatus: 503 });
+            }
+            return new Blob(['ok'], { type: 'image/png' });
+        });
+        vi.spyOn(imageCache, 'saveToCache').mockResolvedValue();
+        vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock-fallback-ok');
+
+        const genStore = useGeneratorStore();
+        genStore.config.provider = 'proxy';
+        genStore.config.model = COLAB_PEPPER0_MODEL_ID;
+        genStore.config.prompt = 'lazy fallback test';
+        genStore.config.artStyle = 'No Style';
+        genStore.config.count = 1;
+
+        await genStore.generate();
+
+        expect(preloadSpy).toHaveBeenCalledTimes(1);
+        expect(attempt).toBe(2);
+        expect(genStore.selectedImage?.status).toBe('completed');
+    });
+
+    it('migrates legacy Colab model selection in loadHistoryImages() while preserving prompts and history', async () => {
+        const genStore = useGeneratorStore();
+        genStore.config.provider = 'proxy';
+        genStore.config.model = 'colab-qwen-image-2-1';
+        genStore.config.prompt = 'keep my draft prompt';
+        genStore.config.negative = 'keep my negative';
+        delete (genStore.config as any).steps;
+        delete (genStore.config as any).loraStrength;
+        delete (genStore.config as any).autoTrigger;
+
+        genStore.promptGroups.push({
+            id: 'legacy-colab-grp',
+            createdAt: new Date(),
+            config: {
+                provider: 'proxy',
+                prompt: 'historical prompt',
+                negative: '',
+                artStyle: 'No Style',
+                model: 'colab-minimax-h3-image',
+                guidanceScale: 7,
+                width: 1024,
+                height: 1024,
+                language: 'en',
+            },
+            images: [
+                {
+                    id: 'hist-img-1',
+                    seed: 123,
+                    path: '',
+                    createdAt: new Date(),
+                    status: 'completed',
+                    likes: 0,
+                },
+            ],
+        });
+        vi.spyOn(imageCache, 'loadFromCache').mockResolvedValue('blob:cached-legacy-img');
+
+        await genStore.loadHistoryImages();
+
+        expect(genStore.config.model).toBe(COLAB_PEPPER0_MODEL_ID);
+        expect(genStore.config.prompt).toBe('keep my draft prompt');
+        expect(genStore.config.negative).toBe('keep my negative');
+        expect(genStore.config.steps).toBe(30);
+        expect(genStore.config.loraStrength).toBe(0.7);
+        expect(genStore.config.autoTrigger).toBe(true);
+        // Historical group keeps its legacy model ID and cached image
+        expect(genStore.promptGroups[0].config.model).toBe('colab-minimax-h3-image');
+        expect(genStore.promptGroups[0].images[0].path).toBe('blob:cached-legacy-img');
     });
 });
