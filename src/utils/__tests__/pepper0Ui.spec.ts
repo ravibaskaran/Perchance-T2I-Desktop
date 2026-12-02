@@ -308,4 +308,39 @@ describe('Pepper0 Colab UI & ImagePreview', () => {
         expect(text).not.toContain('2506');
         expect(text).not.toContain('ports 2504 to 2506');
     });
+
+    it('keeps the trailing lines of long generation errors available for inspection', () => {
+        const genStore = useGeneratorStore();
+        const group = {
+            id: 'failed-long-traceback',
+            prompt: 'test',
+            images: [],
+            createdAt: new Date(),
+        } as any;
+        const traceback = Array.from({ length: 80 }, (_, index) => `traceback line ${index + 1}`).join('\n');
+        const img = {
+            id: 'failed-long-error',
+            seed: 42,
+            path: '',
+            createdAt: new Date(),
+            status: 'failed' as const,
+            errorMessage: `${traceback}\nRoot cause: import failure at the end`,
+            likes: 0,
+        };
+        genStore.addImageToGroup(group.id, img);
+        genStore.selectedGroup = group;
+        genStore.selectedImage = img;
+
+        const wrapper = mount(ImagePreview, {
+            global: {
+                plugins: [PrimeVue],
+                directives: { tooltip: Tooltip },
+            },
+        });
+
+        const detail = wrapper.get('[data-testid="failed-detail"]');
+        expect(detail.text()).toContain('traceback line 1');
+        expect(detail.text()).toContain('Root cause: import failure at the end');
+        expect(detail.classes()).toContain('failed-detail');
+    });
 });

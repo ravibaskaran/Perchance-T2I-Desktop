@@ -83,6 +83,14 @@ def _sanitize_secret(text: Optional[str]) -> str:
     return sanitized
 
 
+_ANSI_ESCAPE_RE = re.compile(r"\x1B(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1B\\))")
+
+
+def _clean_cli_output(text: Optional[str]) -> str:
+    """Remove terminal control sequences before showing remote output in the UI."""
+    return _ANSI_ESCAPE_RE.sub("", text or "").replace("\r", "")
+
+
 # ---------------------------------------------------------------------------
 # Compatibility wrapper to execute `colab` natively on Windows
 # (Patches missing termios, tty, fcntl, and Unix signals in google-colab-cli PyPI package)
@@ -233,16 +241,21 @@ def _version_tuple(pkg_name: str):
 
 
 _pkg_checks = [
-    ("diffusers", "diffusers", "diffusers>=0.31,<1", (0, 31, 0), (1, 0, 0)),
-    ("transformers", "transformers", "transformers>=4.44,<5", (4, 44, 0), (5, 0, 0)),
+    # Diffusers 0.42 imports resolve_revision from huggingface_hub 1.x.
+    # Transformers 4.x forces huggingface_hub<1, so install a coherent 5.x/1.x stack.
+    ("diffusers", "diffusers", "diffusers>=0.42.1,<1", (0, 42, 1), (1, 0, 0)),
+    ("transformers", "transformers", "transformers>=5,<6", (5, 0, 0), (6, 0, 0)),
     ("accelerate", "accelerate", "accelerate>=1,<2", (1, 0, 0), (2, 0, 0)),
     ("safetensors", "safetensors", "safetensors", None, None),
-    ("huggingface_hub", "huggingface_hub", "huggingface_hub", None, None),
+    ("huggingface_hub", "huggingface_hub", "huggingface_hub>=1,<2", (1, 0, 0), (2, 0, 0)),
     ("hf_xet", "hf-xet", "hf-xet", None, None),
     ("peft", "peft", "peft", None, None),
     ("requests", "requests", "requests", None, None),
     ("PIL", "Pillow", "Pillow", None, None),
 ]
+
+_runtime_import_modules = ("diffusers", "transformers", "huggingface_hub", "accelerate", "peft")
+_preloaded_runtime_modules = [name for name in _runtime_import_modules if name in sys.modules]
 
 _required_pkgs = []
 for _mod_name, _dist_name, _pip_spec, _min_v, _max_v in _pkg_checks:
@@ -255,11 +268,69 @@ for _mod_name, _dist_name, _pip_spec, _min_v, _max_v in _pkg_checks:
             _required_pkgs.append(_pip_spec)
 
 if _required_pkgs:
+    # Resolve the Diffusers/Transformers/Hub trio together even when an
+    # unrelated missing package triggered pip. Otherwise pip can move a valid
+    # member of the stack to a version incompatible with another member.
+    _required_pkgs = list(dict.fromkeys([
+        *_required_pkgs,
+        "diffusers>=0.42.1,<1",
+        "transformers>=5,<6",
+        "huggingface_hub>=1,<2",
+    ]))
     print(f"[Colab-Bootstrap] Installing dependencies: {', '.join(_required_pkgs)}...", flush=True)
     subprocess.run(
         [sys.executable, "-m", "pip", "install", "-q", *_required_pkgs],
         check=True,
     )
+
+# Validate the on-disk package graph in a fresh interpreter. The Colab kernel
+# may retain old modules after pip changes packages, so importing in this
+# process alone can falsely pass against stale sys.modules entries.
+_import_probe_code = (
+    "import importlib.metadata as m; "
+    "from diffusers import DiffusionPipeline, EulerAncestralDiscreteScheduler; "
+    "import peft; "
+    "print('Diffusers import OK; ' + ', '.join("
+    "f'{p}={m.version(p)}' for p in ('diffusers','transformers','huggingface_hub','accelerate','peft')))"
+)
+_probe_env = os.environ.copy()
+_probe_env.pop("CIVITAI_API_TOKEN", None)
+_import_probe = subprocess.run(
+    [sys.executable, "-c", _import_probe_code],
+    capture_output=True,
+    text=True,
+    timeout=240,
+    env=_probe_env,
+)
+if _import_probe.returncode != 0:
+    raise RuntimeError(
+        "Diffusers core import failed in a fresh Python process after dependency checks. "
+        "The Colab runtime is not ready; complete traceback follows.\n"
+        + _import_probe.stdout
+        + _import_probe.stderr
+    )
+print("[Colab-Bootstrap] " + _import_probe.stdout.strip(), flush=True)
+
+if _required_pkgs and _preloaded_runtime_modules:
+    raise RuntimeError(
+        "Dependencies changed after these modules were already imported in the Colab kernel: "
+        + ", ".join(_preloaded_runtime_modules)
+        + ". The fresh-process import check passed, but this kernel may hold stale modules. "
+        "Restart the Colab runtime, then retry bootstrap."
+    )
+
+# Also import the pipeline in the active kernel before advertising readiness.
+try:
+    from diffusers import DiffusionPipeline, EulerAncestralDiscreteScheduler
+except Exception as exc:
+    import traceback
+
+    _import_traceback = traceback.format_exc()
+    raise RuntimeError(
+        "Diffusers core import failed after dependency checks. "
+        "The Colab runtime is not ready; inspect the complete traceback below.\n"
+        + _import_traceback
+    ) from exc
 
 if "PIPELINE_LOADED" not in globals() or globals().get("pipe") is None:
     PIPELINE_LOADED = False
@@ -404,7 +475,7 @@ def ensure_pipeline_loaded(civitai_token=None):
     )
     loaded_pipe.set_adapters("pepper0", adapter_weights=0.7)
     loaded_pipe.enable_model_cpu_offload()
-    loaded_pipe.enable_vae_slicing()
+    loaded_pipe.vae.enable_slicing()
     loaded_pipe.vae.disable_tiling()
     try:
         loaded_pipe.enable_xformers_memory_efficient_attention()
@@ -715,7 +786,7 @@ class ColabSingleThreadRunner:
 
                 assert proc.stdout is not None
                 for raw_line in proc.stdout:
-                    line = _sanitize_secret(raw_line)
+                    line = _sanitize_secret(_clean_cli_output(raw_line))
                     try:
                         sys.stdout.write(line)
                     except UnicodeEncodeError:
@@ -728,7 +799,7 @@ class ColabSingleThreadRunner:
                     collected_lines.append(line)
 
                 proc.wait(timeout=timeout)
-                full_out = "".join(collected_lines)
+                full_out = _clean_cli_output("".join(collected_lines))
                 if proc.returncode != 0:
                     err_msg = _sanitize_secret(
                         f"Command {' '.join(cmd[:4])}... failed (exit code {proc.returncode}):\n{full_out}"
@@ -749,8 +820,8 @@ class ColabSingleThreadRunner:
             timeout=timeout,
             env=env,
         )
-        safe_stdout = _sanitize_secret(proc.stdout)
-        safe_stderr = _sanitize_secret(proc.stderr)
+        safe_stdout = _sanitize_secret(_clean_cli_output(proc.stdout))
+        safe_stderr = _sanitize_secret(_clean_cli_output(proc.stderr))
         if proc.returncode != 0:
             err_msg = _sanitize_secret(
                 f"Command {' '.join(cmd[:4])}... failed (exit code {proc.returncode}):\n"
@@ -843,7 +914,11 @@ class ColabSingleThreadRunner:
                 stream_output=True,
             )
             if "__PEPPER0_COLAB_READY__" not in out:
-                logger.warning("Bootstrap output does not contain expected ready flag. Check logs:\n%s", out)
+                raise RuntimeError(
+                    "Colab bootstrap did not confirm readiness. "
+                    "The remote runtime may have failed dependency or Diffusers import checks.\n"
+                    + _sanitize_secret(_clean_cli_output(out))
+                )
         finally:
             Path(bootstrap_file).unlink(missing_ok=True)
 

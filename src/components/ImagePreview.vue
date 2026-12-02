@@ -211,7 +211,8 @@ const handleDownload = async () => {
                 style="color: var(--p-red-500);">
                 <i class="pi pi-exclamation-triangle" style="font-size: 3rem;"></i>
                 <p style="font-size: 1.25rem; margin: 0;">Generation Failed</p>
-                <div v-if="store.selectedImage.errorMessage" class="failed-detail" data-testid="failed-detail">
+                <div v-if="store.selectedImage.errorMessage" class="failed-detail" data-testid="failed-detail"
+                    @wheel.stop>
                     {{ store.selectedImage.errorMessage }}
                 </div>
                 <div v-if="store.selectedImage.errorMessage && /(?:127\.0\.0\.1|localhost):2504\b/.test(store.selectedImage.errorMessage)"
@@ -376,11 +377,21 @@ const handleDownload = async () => {
 }
 
 .failed-box {
+    box-sizing: border-box;
+    width: min(100%, 38.5rem);
     max-width: 36rem;
+    max-height: 100%;
     padding: 1.25rem;
+    overflow: hidden;
 }
 
 .failed-detail {
+    box-sizing: border-box;
+    width: 100%;
+    max-height: min(45vh, 24rem);
+    min-height: 0;
+    overflow: auto;
+    overscroll-behavior: contain;
     font-size: 0.85rem;
     line-height: 1.4;
     color: var(--app-text);
@@ -388,7 +399,9 @@ const handleDownload = async () => {
     border: 1px solid var(--app-danger-border);
     border-radius: 8px;
     padding: 0.65rem 0.85rem;
-    word-break: break-word;
+    text-align: left;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
     user-select: text;
 }
 
