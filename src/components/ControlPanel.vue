@@ -73,7 +73,7 @@ const scratchpadStore = useScratchpadStore();
 const toast = useToast();
 const styleManagerVisible = ref(false);
 const modelManagerVisible = ref(false);
-const modelManagerTab = ref<ProviderSettingsSection>('freellm');
+const modelManagerTab = ref<ProviderSettingsSection>('builtin');
 const promptDialogVisible = ref(false);
 const isRandomizing = ref(false);
 
@@ -150,8 +150,10 @@ const openActiveProviderSettings = () => {
         openModelManager('freellm');
     } else if (selectedColabOrigin.value) {
         openModelManager('colab');
+    } else if (selectedCustomModel.value) {
+        openModelManager('colab');
     } else {
-        openModelManager('custom');
+        openModelManager('builtin');
     }
 };
 

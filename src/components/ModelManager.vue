@@ -12,6 +12,7 @@ import {
 import { useMossStore, type HfSpaceProfileKind } from '../stores/mossStore';
 import { usePollinationsStore } from '../stores/pollinationsStore';
 import { useFreellmStore, DEFAULT_FREELLM_BASE_URL } from '../stores/freellmStore';
+import { useGeneratorStore } from '../stores/generatorStore';
 import { MOSS_DEFAULT_BASE_URL } from '../utils/mossLogic';
 import Dialog from 'primevue/dialog';
 import Button from 'primevue/button';
@@ -27,7 +28,7 @@ import Tag from 'primevue/tag';
 import { useConfirm } from 'primevue/useconfirm';
 import { useToast } from 'primevue/usetoast';
 
-export type ProviderSettingsSection = 'freellm' | 'pollinations' | 'moss' | 'colab' | 'custom' | 'builtin';
+export type ProviderSettingsSection = 'freellm' | 'pollinations' | 'moss' | 'colab' | 'builtin';
 
 const props = defineProps<{
     visible: boolean;
@@ -42,10 +43,20 @@ const modelsStore = useModelsStore();
 const mossStore = useMossStore();
 const pollinationsStore = usePollinationsStore();
 const freellmStore = useFreellmStore();
+const generatorStore = useGeneratorStore();
 const confirm = useConfirm();
 const toast = useToast();
 
-const activeSection = ref<ProviderSettingsSection>('freellm');
+const defaultSectionForActiveProvider = (): ProviderSettingsSection => {
+    const provider = generatorStore.config.provider;
+    if (provider === 'moss') return 'moss';
+    if (provider === 'pollinations') return 'pollinations';
+    if (provider === 'freellm') return 'freellm';
+    const custom = modelsStore.getCustomModelById(generatorStore.config.model);
+    return custom ? 'colab' : 'builtin';
+};
+
+const activeSection = ref<ProviderSettingsSection>(defaultSectionForActiveProvider());
 const tokenInput = ref('');
 const pollinationsTokenInput = ref('');
 const freellmTokenInput = ref('');
@@ -63,8 +74,7 @@ const providerNavItems: Array<{ id: ProviderSettingsSection; label: string; icon
     { id: 'freellm', label: 'FreeLLMAPI', icon: 'pi pi-globe' },
     { id: 'pollinations', label: 'Pollinations', icon: 'pi pi-sparkles' },
     { id: 'moss', label: 'HF Spaces', icon: 'pi pi-cloud' },
-    { id: 'colab', label: 'Local Colab', icon: 'pi pi-server' },
-    { id: 'custom', label: 'Custom HTTP', icon: 'pi pi-sliders-h' },
+    { id: 'colab', label: 'Local Colab & Endpoints', icon: 'pi pi-server' },
     { id: 'builtin', label: 'Community Proxy', icon: 'pi pi-box' },
 ];
 
@@ -83,10 +93,10 @@ const syncSpaceDrafts = () => {
 };
 
 const syncInitialTab = () => {
-    const valid: ProviderSettingsSection[] = ['freellm', 'pollinations', 'moss', 'colab', 'custom', 'builtin'];
+    const valid: ProviderSettingsSection[] = ['freellm', 'pollinations', 'moss', 'colab', 'builtin'];
     activeSection.value = props.initialTab && valid.includes(props.initialTab)
         ? props.initialTab
-        : 'freellm';
+        : defaultSectionForActiveProvider();
 };
 
 watch(
@@ -1037,77 +1047,71 @@ const restoreColabModels = () => {
                     <small class="hint" v-if="modelsStore.colabStatusDetail">
                         {{ modelsStore.colabStatusDetail }}
                     </small>
-                </section>
 
-                <!-- Section: Custom HTTP -->
-                <section v-else-if="activeSection === 'custom'" class="moss-settings">
-                    <div class="section-header">
-                        <h3>Custom HTTP Endpoints</h3>
-                        <p class="builtin-intro">
-                            Configure OpenAI-compatible or local REST image endpoints (including ColabImageAPI presets).
-                        </p>
-                    </div>
+                    <div class="section-divider"></div>
+                    <div class="custom-endpoints-subsection">
+                        <div class="subsection-heading">Custom HTTP endpoints (ColabImageAPI presets &amp; REST APIs)</div>
+                        <div class="toolbar">
+                            <Button label="New Model" icon="pi pi-plus" size="small" @click="openAddDialog" />
+                            <Button label="Restore ColabImageAPI Models" icon="pi pi-refresh" size="small" severity="secondary"
+                                outlined @click="restoreColabModels" />
+                        </div>
 
-                    <div class="toolbar">
-                        <Button label="New Model" icon="pi pi-plus" size="small" @click="openAddDialog" />
-                        <Button label="Restore ColabImageAPI Models" icon="pi pi-refresh" size="small" severity="secondary"
-                            outlined @click="restoreColabModels" />
-                    </div>
+                        <DataTable :value="customModels" size="small" v-if="customModels.length > 0" scrollable>
+                            <Column header="Active" style="width: 4.5rem;">
+                                <template #body="{ data }">
+                                    <ToggleSwitch :modelValue="data.enabled"
+                                        @update:modelValue="(val: boolean) => toggleCustomModel(data, val)" />
+                                </template>
+                            </Column>
+                            <Column field="name" header="Name" style="min-width: 10rem;">
+                                <template #body="{ data }">
+                                    <span class="model-name-cell">{{ data.name }}</span>
+                                </template>
+                            </Column>
+                            <Column header="Endpoint" style="min-width: 13rem;">
+                                <template #body="{ data }">
+                                    <div class="endpoint-cell">
+                                        <Tag :value="data.method" severity="info" class="mini-tag" />
+                                        <Tag v-if="isColabLocalUrl(data.url)"
+                                            :value="getColabHealthTag(data.url) || 'local'"
+                                            :severity="getColabHealthTag(data.url) === 'online' ? 'success' : 'secondary'"
+                                            class="mini-tag" />
+                                        <span class="url-text" :title="data.url">{{ data.url }}</span>
+                                    </div>
+                                </template>
+                            </Column>
+                            <Column header="Output" style="min-width: 9rem;">
+                                <template #body="{ data }">
+                                    <div class="output-cell">
+                                        <Tag :value="data.responseType === 'image' ? 'Direct Image' : 'JSON'"
+                                            :severity="data.responseType === 'image' ? 'warn' : 'success'" class="mini-tag" />
+                                    </div>
+                                </template>
+                            </Column>
+                            <Column header="Actions" style="width: 7.5rem;">
+                                <template #body="{ data }">
+                                    <div class="action-buttons">
+                                        <Button icon="pi pi-copy" size="small" severity="secondary" text
+                                            @click="duplicateModel(data)" v-tooltip.top="'Duplicate'" />
+                                        <Button icon="pi pi-pencil" size="small" severity="secondary" text
+                                            @click="openEditDialog(data)" v-tooltip.top="'Edit'" />
+                                        <Button icon="pi pi-trash" size="small" severity="danger" text
+                                            @click="deleteModel(data)" v-tooltip.top="'Delete'" />
+                                    </div>
+                                </template>
+                            </Column>
+                        </DataTable>
 
-                    <DataTable :value="customModels" size="small" v-if="customModels.length > 0" scrollable>
-                        <Column header="Active" style="width: 4.5rem;">
-                            <template #body="{ data }">
-                                <ToggleSwitch :modelValue="data.enabled"
-                                    @update:modelValue="(val: boolean) => toggleCustomModel(data, val)" />
-                            </template>
-                        </Column>
-                        <Column field="name" header="Name" style="min-width: 10rem;">
-                            <template #body="{ data }">
-                                <span class="model-name-cell">{{ data.name }}</span>
-                            </template>
-                        </Column>
-                        <Column header="Endpoint" style="min-width: 13rem;">
-                            <template #body="{ data }">
-                                <div class="endpoint-cell">
-                                    <Tag :value="data.method" severity="info" class="mini-tag" />
-                                    <Tag v-if="isColabLocalUrl(data.url)"
-                                        :value="getColabHealthTag(data.url) || 'local'"
-                                        :severity="getColabHealthTag(data.url) === 'online' ? 'success' : 'secondary'"
-                                        class="mini-tag" />
-                                    <span class="url-text" :title="data.url">{{ data.url }}</span>
-                                </div>
-                            </template>
-                        </Column>
-                        <Column header="Output" style="min-width: 9rem;">
-                            <template #body="{ data }">
-                                <div class="output-cell">
-                                    <Tag :value="data.responseType === 'image' ? 'Direct Image' : 'JSON'"
-                                        :severity="data.responseType === 'image' ? 'warn' : 'success'" class="mini-tag" />
-                                </div>
-                            </template>
-                        </Column>
-                        <Column header="Actions" style="width: 7.5rem;">
-                            <template #body="{ data }">
-                                <div class="action-buttons">
-                                    <Button icon="pi pi-copy" size="small" severity="secondary" text
-                                        @click="duplicateModel(data)" v-tooltip.top="'Duplicate'" />
-                                    <Button icon="pi pi-pencil" size="small" severity="secondary" text
-                                        @click="openEditDialog(data)" v-tooltip.top="'Edit'" />
-                                    <Button icon="pi pi-trash" size="small" severity="danger" text
-                                        @click="deleteModel(data)" v-tooltip.top="'Delete'" />
-                                </div>
-                            </template>
-                        </Column>
-                    </DataTable>
-
-                    <div v-else class="empty-state">
-                        <i class="pi pi-server"></i>
-                        <p>No custom models yet. Create one or restore the ColabImageAPI presets.</p>
+                        <div v-else class="empty-state">
+                            <i class="pi pi-server"></i>
+                            <p>No custom models yet. Create one or restore the ColabImageAPI presets.</p>
+                        </div>
                     </div>
                 </section>
 
                 <!-- Section: Community Proxy Built-in Models -->
-                <section v-else class="moss-settings">
+                <section v-else-if="activeSection === 'builtin'" class="moss-settings">
                     <div class="section-header">
                         <h3>Community Proxy Built-in Models</h3>
                         <p class="builtin-intro">
@@ -1511,5 +1515,21 @@ const restoreColabModels = () => {
     border-radius: 6px;
     background: var(--app-panel);
     border: 1px solid var(--app-border);
+}
+
+.custom-endpoints-subsection {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+}
+
+.subsection-heading {
+    font-size: 0.82rem;
+    font-weight: 600;
+    color: var(--app-text-muted);
+}
+
+.custom-endpoints-subsection .empty-state {
+    padding: 0.75rem;
 }
 </style>

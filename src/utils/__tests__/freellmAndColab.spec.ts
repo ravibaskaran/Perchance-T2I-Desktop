@@ -239,16 +239,23 @@ describe('FreeLLMAPI, headless shared Colab, and scalable provider UI', () => {
         expect(cp.get('[data-testid="freellm-block-banner"]').text()).toContain('FreeLLMAPI key not configured');
 
         const mm = mount(ModelManager, {
-            props: { visible: true, initialTab: 'colab' },
+            props: { visible: false, initialTab: 'colab' },
             global: {
                 plugins: [PrimeVue],
                 directives: { tooltip: Tooltip },
                 stubs: { teleport: true },
             },
         });
+        await mm.setProps({ visible: true });
         await flushPromises();
         expect(mm.find('[data-testid="settings-nav-freellm"]').exists()).toBe(true);
+        expect(mm.find('[data-testid="settings-nav-custom"]').exists()).toBe(false);
         expect(mm.find('[data-testid="settings-nav-colab"]').exists()).toBe(true);
+        const buttonLabels = mm.findAll('button').map((b) => b.text());
+        expect(buttonLabels).toEqual(expect.arrayContaining(['New Model', 'Restore ColabImageAPI Models']));
+        expect(mm.text()).toContain('Colab Z-Image-Turbo');
+        expect(mm.text()).toContain('Colab Qwen-Image-2.1');
+        expect(mm.text()).toContain('Colab MiniMax H3-Image');
     });
 
     it('keeps the Colab status strip compact and prompt textareas at 3/2 rows', async () => {

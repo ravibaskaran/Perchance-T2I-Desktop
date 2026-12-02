@@ -12,7 +12,7 @@ Multi-backend desktop AI image studio for Windows, forked from [manh9011/Perchan
 
 ## ✨ Supported Providers (4 Backends)
 
-The active backend is chosen in **Manage Providers** (`ModelManager.vue`) and stored in `generatorStore.config.provider`.
+The active backend is chosen in **Manage Providers** (`ModelManager.vue`) and stored in `generatorStore.config.provider`. Custom HTTP endpoints are managed in the **Local Colab & Endpoints** section of that dialog.
 
 ### 1. Community Proxy & Local Colab (`proxy`)
 
