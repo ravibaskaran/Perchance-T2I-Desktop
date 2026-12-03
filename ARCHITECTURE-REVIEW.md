@@ -129,7 +129,7 @@ All four questions were answered during implementation. The HF provider ships Gr
 
 ## 5. Current Fork Architecture & Implemented Upgrades (2026)
 
-This section describes `v2.0.2` as shipped. It replaces the planned extension points in Section 3 with the implemented design: four providers, OS-level secret storage, a persistent scratchpad merged before style resolution, a portable snapshot and PNG metadata pipeline, a dedicated Browse workspace, and a native-optimized Windows release build.
+**Historical implementation snapshot.** This section records an earlier `v2.0.2` state and its verification results. Its native-build/installer output description and test counts are not current release instructions or current verification results. Current Windows release guidance is portable-folder only, as described in `README.md` and `AGENTS.md`.
 
 ### 5.1 Provider architecture and dispatch
 
@@ -162,11 +162,11 @@ Rust modules:
 
 Provider-specific UI state lives in dedicated stores (`pollinations`, `freellm`, `moss`). All eight Pinia stores are persisted through `persistencePlugin.ts`, with transient keys excluded (for example `theme.systemPrefersDark`); tokens are excluded entirely.
 
-### 5.2 Windows Credential Manager secret isolation
+### 5.2 Credential storage and resolution
 
 - `keyring = { version = "3", features = ["windows-native"] }` (`src-tauri/Cargo.toml`).
 - Each provider declares a `CredentialSpec { service, user, fallback_filename, json_field, env_vars }`: `perchance-t2i-desktop.pollinations`, `perchance-t2i-desktop.freellm`, `perchance-t2i-desktop.hf-moss`.
-- `resolve_token()` reads in order: Credential Manager, then the fallback JSON file under `app_local_data_dir`, then environment variables. `set_token()` writes Credential Manager first and only falls back to the JSON file (atomic temp file plus rename) when the keyring is unavailable.
+- `resolve_token()` reads in order: Credential Manager, then the fallback JSON file under `app_local_data_dir`, then environment variables. `set_token()` writes Credential Manager first and falls back to a plaintext JSON file (atomic temp file plus rename) when the keyring is unavailable. This fallback is an existing behavior, not Credential Manager-only storage.
 - `TokenStatus` exposes only `configured`, `source` (`credential_manager`, `config_file`, `env_*`, `none`) and `keyringAvailable`. Raw tokens never enter `localStorage`, exported custom model configs, snapshots or PNG metadata.
 - `SecretToken` zeroizes its buffer on drop.
 
@@ -203,11 +203,11 @@ Design reference: `docs/scratchpad-design.md`.
 
 ### 5.6 Verification and release build
 
-- Frontend tests: Vitest 5 with jsdom (`npm test`), 8 spec files and 40 tests: `scratchpad.spec.ts`, `savedPromptWorkflow.spec.ts`, `pngMetadata.spec.ts`, `mossProvider.spec.ts`, `freellmAndColab.spec.ts`, `browseAndTheme.spec.ts`, `optionsAC.spec.ts`, `smoke.spec.ts`.
+- Historical frontend verification at the time of this snapshot: Vitest 5 with jsdom (`npm test`), 8 spec files and 40 tests. These counts have since changed; see the latest documented verification in `README.md` and `docs/ui-redesign-plan.md`.
 - Type check: `npx vue-tsc --noEmit -p tsconfig.app.json`.
 - Rust unit tests cover PNG chunk round-trips, sidecar parsing, netstat port parsing and Gradio info/URL parsing (inside the respective modules).
 - `[profile.release]` in `src-tauri/Cargo.toml`: `opt-level = 3`, `lto = "thin"`, `codegen-units = 1`, `panic = "abort"`, `strip = "symbols"`.
-- Host-optimized Windows 11 build: `$env:RUSTFLAGS="-C target-cpu=native"; npm run tauri build` (targets `znver5` on an AMD Ryzen AI 7 350). Output: `src-tauri/target/release/perchance-t2i.exe` and installers under `src-tauri/target/release/bundle/`.
+- Historical host-optimized Windows 11 build record: `$env:RUSTFLAGS="-C target-cpu=native"; npm run tauri build` (targets `znver5` on an AMD Ryzen AI 7 350). This older workflow produced a standalone executable and bundle artifacts; it is not current release guidance. Current Windows releases are portable-folder only.
 
 ---
 

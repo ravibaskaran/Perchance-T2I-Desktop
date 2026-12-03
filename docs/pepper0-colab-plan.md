@@ -1,6 +1,6 @@
 # Pepper0 Colab Replacement Plan (`JANKU v5` + `Pepper0 Illustrious v1.1`)
 
-Status: Implemented & Verified (Phases 1 to 3 + Tests Complete)
+**Historical design and implementation record.** Phases 1 to 3 are recorded as implemented and verified at the time this document was written. The plan below is not a current task list. Its dual-target installer instruction in Section 4 is superseded by the portable-folder-only release policy.
 Source Notebook: `pepper0-prod.ipynb` ([gist `6767992f1ff9212c8993abd62e3becd9`](https://gist.github.com/ravibaskaran/6767992f1ff9212c8993abd62e3becd9))
 Scope: Single repository `E:\tmp\perchance-t2i-desktop-fork` (`ravibaskaran/Perchance-T2I-Desktop`)
 
@@ -12,7 +12,7 @@ Locked decisions:
 1. **Repository consolidation**: Move the Colab bridge into `colabimageapi/` inside `Perchance-T2I-Desktop` (`.venv/`, `__pycache__/`, and `outputs/*.png` gitignored; no 124 MB `sd-cli` C++ binary or legacy GGUF scripts).
 2. **Windows UI parameters**: Keep `CFG` (`5.0`), `Steps` (`30`), and `LoRA Strength` (`0.7`) configurable from Windows, default to `1024x1024`, and auto-prepend `pepper0` when missing (toggleable, default ON; extra quality tags and negatives stay in Scratchpad / preset).
 3. **Weight loading**: **Lazy by default** on startup, with **eager preloading as automatic and manual fallback** (`--preload-weights` / `POST /api/bootstrap?preload=true`) plus HTTP transport fallback if `hf-xet` fails.
-4. **Why `CIVITAI_API_TOKEN` lives in Windows Credential Manager**: Verified in `google-colab-cli` (`colab_cli/runtime.py` + `automation.py`) that headless CLI execution does not implement the Colab browser UI's `google.colab.userdata` secret RPC. `secrets.rs` stores `CIVITAI_API_TOKEN` in Windows Credential Manager and passes it ephemerally to `pepper0_colab_api.py` via child env so the Colab runtime can download and SHA-256-verify the LoRA into temporary `/content/pepper0_runtime` storage before clearing the token from memory.
+4. **Why `CIVITAI_API_TOKEN` is passed to the bridge process**: The headless CLI does not implement the Colab browser UI's `google.colab.userdata` secret RPC. The app resolves the token using its credential helper (Windows Credential Manager first, then a plaintext JSON fallback under app-local data, then environment variables) and passes it ephemerally to `pepper0_colab_api.py` via child environment so the Colab runtime can download and SHA-256-verify the LoRA into temporary `/content/pepper0_runtime` storage before clearing the token from memory.
 
 ## 2. Verified `pepper0-prod` Spec
 

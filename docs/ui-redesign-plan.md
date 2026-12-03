@@ -1,5 +1,7 @@
 # UI redesign implementation plan
 
+**Later independent audit:** See [the 2026-12-03 audit](ui-redesign-audit-2026-12-03.md) for subsequent fixes, current checks and open findings. Counts and verification statements below describe the earlier implementation session, not the later audit.
+
 **Status: implemented.** Slices 0 to 7 are shipped; the remaining open items are native and live verification, listed in the acceptance matrix and in [Verification status](#verification-status). Use [DESIGN.md](../DESIGN.md) for the visual contract and [architecture](ui-redesign-architecture.md) for boundaries. Preserve the existing dirty working tree and avoid unrelated changes.
 
 For the complete copy-ready orchestrator task, see [OpenCode implementation handoff](opencode-ui-redesign-handoff.md). FreeLLM text calls must reuse the existing app credential and base URL, not add another key.

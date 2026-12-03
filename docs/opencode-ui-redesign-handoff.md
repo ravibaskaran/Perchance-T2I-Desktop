@@ -1,6 +1,6 @@
 # OpenCode implementation handoff
 
-**Status: ready to paste, not yet run.** Start OpenCode in `E:\tmp\perchance-t2i-desktop-fork`, then paste the task below. This task is future authorization to implement, validate, prepare a portable release and push reviewed changes. It does not authorize deleting unspecified files, rewriting Git history, or modifying configuration/instruction files without the approvals described below.
+**Historical handoff template, superseded. Do not paste or run as current instructions.** The UI redesign and portable-release work described here has since been documented as implemented in [`docs/ui-redesign-plan.md`](ui-redesign-plan.md). This file is retained as a record of the original handoff; it is not current authorization to build, clean up, or push changes.
 
 ## Copy-ready prompt
 

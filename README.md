@@ -1,6 +1,6 @@
 # Perchance T2I Desktop
 
-[![Tauri Build](https://github.com/manh9011/Perchance-T2I-Desktop/actions/workflows/tauri-build.yml/badge.svg)](https://github.com/manh9011/Perchance-T2I-Desktop/actions)
+[![Windows checks](https://github.com/ravibaskaran/Perchance-T2I-Desktop/actions/workflows/tauri-build.yml/badge.svg)](https://github.com/ravibaskaran/Perchance-T2I-Desktop/actions/workflows/tauri-build.yml)
 ![License](https://img.shields.io/github/license/manh9011/Perchance-T2I-Desktop)
 ![Version](https://img.shields.io/badge/version-2.0.2-blue.svg)
 ![Rust](https://img.shields.io/badge/rust-v1.77.2+-orange.svg)
@@ -16,6 +16,19 @@ All four image providers, provider and custom endpoint configuration, history/ca
 
 Optional **model-aware prompt improvement** ships in Create: an **Improve prompt** button, a transient FreeLLM text-model field (default `auto`), a first-use disclosure naming the configured host, and an editable review pane showing the original text, the suggestion, the image target and the profile used. Accepting a suggestion replaces only the positive draft. It never generates an image or switches the image provider. The four PNGs in `docs/ui-redesign-reference/` are illustrative mockups, not screenshots or claims about live state.
 
+The app selects guidance using the effective image target, but most profiles describe a verified provider adapter rather than unique behavior of every underlying model. Unknown or automatically routed targets use a labelled generic fallback. Do not assume a suggestion is optimized for an opaque model or guaranteed to improve results.
+
+### Documentation status
+
+| Document | Status as of 2026-12-03 |
+| --- | --- |
+| [Product](PRODUCT.md), [Design](DESIGN.md), [UI architecture](docs/ui-redesign-architecture.md), [scratchpad design](docs/scratchpad-design.md) | Current product and behavior reference, subject to the limitations in the audit. |
+| [Independent UI audit](docs/ui-redesign-audit-2026-12-03.md), [bug inventory](BUGS.md) | Findings and their verification status. |
+| [UI implementation plan](docs/ui-redesign-plan.md) | Implementation record; later audit results are linked from it. |
+| [Architecture review](ARCHITECTURE-REVIEW.md), [stabilization plan](PLAN.md), [Colab plan](docs/pepper0-colab-plan.md), [OpenCode handoff](docs/opencode-ui-redesign-handoff.md) | Historical records, not current release instructions. |
+| [Colab bridge guide](colabimageapi/README.md), [Space template](docs/HF_FLUX_SPACE_TEMPLATE.md), [Anime4K note](public/weights/anime4k/README.md) | Feature-specific references; actual provider availability and policy may change. |
+| [Project instructions](AGENTS.md), [bridge requirements](colabimageapi/requirements.txt) | Rules and dependency input, not editable as part of documentation drift without their own approval. The known credential fallback conflicts with the stated policy and remains open. |
+
 ![Main UI](https://github.com/manh9011/Perchance-T2I-Desktop/blob/master/assets/main_ui.PNG?raw=true)
 
 ## ✨ Supported Providers (4 Backends)
@@ -25,21 +38,22 @@ The active backend is chosen in **Manage Providers** (`ModelManager.vue`) and st
 ### 1. Community Proxy & Local Colab (`proxy`)
 
 - Built-in `zimage` and `flux` models through the bundled Cloudflare worker proxy (no key required), plus any **custom HTTP/JSON endpoint** with `{prompt}`, `{negative}`, `{seed}`, `{width}`, `{height}`, `{cfg}` style placeholders.
-- **Integrated headless Colab bridge (`colabimageapi/`)**: launches `pepper0_colab_api.py` on port **2504** headlessly via `google-colab-cli`, running `JANKU v5` + `Pepper0 Illustrious v1.1` LoRA (`1024x1024`, `30` steps, `CFG 5.0`, LoRA `0.7`, auto-prepended `pepper0` trigger) on a free Colab T4 VM with ephemeral `/content/pepper0_runtime` storage.
-- Uses lazy weight loading by default with automatic eager preload fallback (`--preload-weights`), serializes requests via `runWithColabLock`, auto-reallocates expired Colab sessions, and passes `CIVITAI_API_TOKEN` ephemerally from **Windows Credential Manager** (documented in [`docs/pepper0-colab-plan.md`](docs/pepper0-colab-plan.md)).
+- **Integrated headless Colab bridge (`colabimageapi/`)**: launches `pepper0_colab_api.py` on port **2504** via `google-colab-cli`, configured for `JANKU v5` + `Pepper0 Illustrious v1.1` LoRA (`1024x1024`, `30` steps, `CFG 5.0`, LoRA `0.7`, auto-prepended `pepper0` trigger) with ephemeral `/content/pepper0_runtime` storage. GPU type and availability are not guaranteed.
+- **Colab policy:** [Google's Colab FAQ](https://research.google.com/colaboratory/faq.html#resource-limits) restricts remote control and notebook-UI bypass on free managed runtimes without a positive compute-unit balance. The bridge's headless use may fall under those restrictions; check the current terms and use a permitted runtime. Do not assume a free T4 or uninterrupted access.
+- Uses lazy weight loading by default with automatic eager preload fallback (`--preload-weights`), serializes requests via `runWithColabLock`, auto-reallocates expired Colab sessions, and passes `CIVITAI_API_TOKEN` ephemerally after resolving it through the app's credential helper. Credential Manager is tried first; if unavailable, the helper can use a plaintext JSON fallback under app-local data, then an environment variable. See [`src-tauri/src/secrets.rs`](src-tauri/src/secrets.rs).
 
 ### 2. Pollinations Direct (`pollinations`)
 
 - Direct authenticated generation against `gen.pollinations.ai`.
 - Bundled model IDs: `flux`, `black-forest-labs/flux.2-klein-4b`, and `tongyi-mai/z-image-turbo`, plus any custom model ID.
 - `safe=false` unfiltered toggle, logo suppression, and optional prompt enhancement.
-- API key is stored in **Windows Credential Manager**, never in `localStorage` or exported config.
+- API key storage prefers **Windows Credential Manager**. If keyring access fails, the app can write a plaintext JSON fallback under app-local data; environment variables are also supported. Keys are not stored in `localStorage` or exported config.
 
 ### 3. FreeLLMAPI (`freellm`)
 
 - Self-hosted or cloud **FreeLLMAPI router** integration (`POST /v1/images/generations`).
 - Model catalog sync through dashboard login (`/api/media`) or manual JSON/ID import.
-- Bearer key stored in **Windows Credential Manager**.
+- Bearer key storage prefers **Windows Credential Manager**. If keyring access fails, the app can write a plaintext JSON fallback under app-local data; environment variables are also supported.
 - FreeLLMAPI has no negative-prompt channel, so the UI dims the negative field for this backend.
 
 ### 4. HF Spaces / Gradio ZeroGPU (`moss`)
@@ -47,7 +61,7 @@ The active backend is chosen in **Manage Providers** (`ModelManager.vue`) and st
 - Multi-profile **Gradio 6 SSE client** (`/gradio_api/call/generate` + event stream, cancellable).
 - **MOSS-Image-SFT** 9-argument profile with `Draft (3-step)`, `Fast (6-step)`, and `Quality CFG` modes, plus a client-side **ZeroGPU quota ledger** and pre-flight reservation guard.
 - **Generic Gradio Spaces** (`gradio_generic`) with `/gradio_api/info` auto-probe, so private Flux / SDXL ZeroGPU Spaces work through the same tab. Template: [`docs/HF_FLUX_SPACE_TEMPLATE.md`](docs/HF_FLUX_SPACE_TEMPLATE.md).
-- Hugging Face token stored in **Windows Credential Manager**.
+- Hugging Face token storage prefers **Windows Credential Manager**. If keyring access fails, the app can write a plaintext JSON fallback under app-local data; environment variables are also supported.
 
 ## 🧰 Key Workspace & Craft Features
 
@@ -70,7 +84,7 @@ Styles, custom styles, prompt history, favorites, and translation behave as befo
 | UI | PrimeVue 4 + `@primevue/themes` Aura, PrimeIcons |
 | Styling | Vanilla CSS with `--app-*` design tokens |
 | Images | Cache Storage (`image-history-v1`), PNG chunk metadata |
-| Secrets | `keyring` crate (Windows Credential Manager) |
+| Secrets | `keyring` (Windows Credential Manager), with app-local JSON fallback and environment-variable support |
 | Tests | Vitest 5 + jsdom + `@vue/test-utils` |
 
 ## 🚀 Getting Started
@@ -102,11 +116,11 @@ The authoritative final counts and gate results are recorded in the release veri
 
 ## 📦 Portable Windows Release
 
-The release is a **portable folder**, not an installer. No MSI or NSIS setup package is produced. Existing `dist/` and `release-portable/` artifacts are retained, not disposable: do not delete or overwrite them without explicit approval.
+The release is a **portable folder**, not an installer. MSI and NSIS bundling is disabled by default. The 2026-12-03 audit build is in `release-portable/perchance-audit-2026-12-03/`; its startup was smoke-tested from a path containing spaces, but generation, GPU upscaling and operation on another machine were not verified. Existing `dist/` and `release-portable/` artifacts are retained, not disposable: do not delete or overwrite them without explicit approval.
 
 ### Build the executable
 
-Run from the repository root, after `npm run build` has produced `dist/` (the embedded frontend is read from `../dist`):
+In a disposable or separately approved staging copy, run `npm run build` first. It empties and rewrites that copy's `dist/` and may update its TypeScript build-info files. Do not run it over existing user-owned outputs without approval. The embedded frontend is read from the staging copy's `../dist`:
 
 ```powershell
 $env:RUSTFLAGS = "-C target-cpu=x86-64-v3"
@@ -115,9 +129,9 @@ cargo build --release --features custom-protocol --manifest-path src-tauri/Cargo
 Remove-Item Env:RUSTFLAGS, Env:CARGO_TARGET_DIR -ErrorAction SilentlyContinue
 ```
 
-Use a separate `CARGO_TARGET_DIR` so an existing `src-tauri\target\release\perchance-t2i.exe` is never overwritten.
+Use a fresh `CARGO_TARGET_DIR` so an existing `src-tauri\target\release\perchance-t2i.exe` is never overwritten. The repository's default Tauri bundling is disabled; the CI workflow performs checks only and does not publish installers.
 
-`x86-64-v3` enables AVX2, BMI1/BMI2, FMA and LZCNT. It runs on Windows 11 x86_64 machines from roughly Intel Haswell (4th gen) and AMD Zen 1 onward, which is the documented compatible baseline for a transferable folder. Do **not** use `target-cpu=native`: it encodes this host's CPU (AMD Ryzen AI 7 350, `znver5` with AVX-512) and can fault on any other machine. `--features custom-protocol` is mandatory, because a bare `cargo build --release` omits the embedded `../dist` bundle and falls back to `devUrl` (`http://localhost:1420`).
+`x86-64-v3` requires AVX2, BMI1/BMI2, FMA and LZCNT. Many Intel Haswell-era and AMD Zen-era CPUs support this baseline, but compatibility on a particular other machine has not been tested. Do **not** use `target-cpu=native`: it encodes this build machine's CPU features and can fault elsewhere. `--features custom-protocol` is mandatory, because a bare `cargo build --release` omits the embedded `../dist` bundle and falls back to `devUrl` (`http://localhost:1420`).
 
 Output: `$env:CARGO_TARGET_DIR\release\perchance-t2i.exe`. Copy that file into the new portable folder.
 
@@ -128,7 +142,7 @@ Assemble a new, clearly named folder such as `release-portable-v2\`, or a siblin
 - `perchance-t2i.exe`
 - `realesrgan\` (the upscaler executable, `models\` weights and its bundled runtime DLLs)
 - `colabimageapi\` (bridge source, requirements and setup helpers such as `setup_venv.bat`)
-- `portable-launcher.ps1`
+- `portable-launcher.ps1` from `scripts/portable-launcher.ps1` (not the legacy root-level copy)
 - the portable `README.md`
 - optionally the whole folder as a ZIP (the 2026-12-03 release was folder-only, no ZIP)
 
@@ -162,7 +176,7 @@ strip = "symbols"     # MSVC debug info otherwise bloats the exe
 
 | Claim | Evidence status |
 | --- | --- |
-| Automated gates: `npx vue-tsc --noEmit`, `npx vue-tsc --noEmit -p tsconfig.app.json`, `npm test`, `npm run build`, `cargo test --manifest-path src-tauri/Cargo.toml` | Passed on this machine: 18 Vitest spec files / 185 tests and 44 Rust tests, all five gates exit 0. |
+| Automated gates: `npx vue-tsc --noEmit`, `npx vue-tsc --noEmit -p tsconfig.app.json`, `npm test`, `npm run build`, `cargo test --manifest-path src-tauri/Cargo.toml` | Passed on this machine in an isolated staging copy on 2026-12-03: 18 Vitest spec files / 187 tests and 44 Rust tests, all five gates exit 0. |
 | Live FreeLLM text: `GET /v1/models` HTTP 200 (1254 entries, `auto` present) and `POST /v1/chat/completions` HTTP 200 (text model `Qwen3.8-Flash-Next`, one choice, non-empty content, `usage` present) | Verified **once**, with the already configured Credential Manager key. No key or body was logged. |
 | Exact `stream:false` + `max_tokens:512` request payload | Covered by Rust mock-server tests. The exact runtime combination was **not** re-verified with a second live call. |
 | Native WebView2 geometry and themes | Checked over CDP on the real `tauri.localhost` page at 1280x860 and a 1024x720 window: zero document overflow, Generate visible and unclipped, all four workspaces mounted, light/dark/system switching and computed WCAG contrast >=5.19:1 light and >=6.24:1 dark. Not a DPI, screen-reader or live-provider test. |

@@ -25,7 +25,7 @@
         }
     },
     "bundle": {
-        "active": true,
+        "active": false,
         "targets": "all",
         "resources": [
             "realesrgan/models/realesr-animevideov3-x2.bin",

@@ -1,5 +1,7 @@
 # Repository Audit and Stabilization Plan
 
+> **Historical plan, superseded.** This records an earlier audit and its dual-release validation scope. It is retained as a project record, not current release guidance. The current release policy is portable-folder only; do not use the historical dual-target task below as authorization to build MSI or NSIS installers.
+
 ## Objective
 
 Audit the Vue 3 / TypeScript / Vite frontend, Tauri 2 / Rust backend, and Python bridge for confirmed bugs, security risks, and release blockers. Fix only verified issues with focused regression coverage, validate both frontend and Windows desktop release paths, and leave the repository on `master` synchronized with `origin/master`. Per the user's direction, defer npm advisory/dependency triage for now and proceed with build cleanup and local/GitHub sync; this does not mean the security audit passed or advisories were fixed.
