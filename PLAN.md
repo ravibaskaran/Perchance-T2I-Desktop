@@ -29,13 +29,13 @@ Audit the Vue 3 / TypeScript / Vite frontend, Tauri 2 / Rust backend, and Python
 | T7 | Triage findings from all four scans; create and maintain the required bug inventory in `BUGS.md`, and update this plan with confirmed scope and status. Reproduce and rank issues; reject duplicates and unsupported concerns. | T3, T4, T5, T6 | `BUGS.md`, `PLAN.md` | Each retained issue has evidence, impact, reproduction/proof, root-cause hypothesis, severity, owner, and status. User approval is required before scope-expanding or compatibility-breaking changes. |
 | T8 | Implement the smallest safe fixes for approved confirmed issues, adding regression tests per fix. Keep independent fixes isolated and preserve existing behavior/contracts. | T7 | Only files directly implicated by approved findings and their tests | Each fix maps to an inventory ID; regression test fails before and passes after where practical; inspect `git diff --check` and full diff. |
 | T9 | Run bounded regression waves using the exact order below. Repeat only under the bounded retry policy; do not advance while a confirmed defect remains unresolved. | T8 | None | Record every command and result. Unsupported gates are marked unavailable, never passed by assumption. |
-| T10 | Validate desktop release paths for both supported Windows release variants, with isolated temporary/build destinations and no credential-bearing environment output. | T9 | None | Inspect actual release workflows/scripts first. Execute both documented builds only when prerequisites are available; record exact commands, artifacts, and results. Verify outputs and metadata without launching provider requests. |
+| T10 | Validate the portable Windows release path, with isolated temporary/build destinations and no credential-bearing environment output. | T9 | None | Inspect actual release workflows/scripts first. MSI and NSIS bundling is disabled in `src-tauri/tauri.conf.json`; only the portable folder release is supported. Execute the documented portable build only when prerequisites are available; record exact commands, artifacts, and results. Verify outputs and metadata without launching provider requests. |
 | T11 | Final review and safe cleanup: inspect diff/status, ensure only intended source/tests and plan/bug inventory are changed, remove only audit-created temporary artifacts after verifying exact paths, and confirm both release outputs. | T10 | None | `git diff --check`, `git diff --stat`, `git status --short --branch`; rerun affected tests if cleanup or final edits changed inputs. Do not delete existing build outputs or user data. |
 | T12 | Report verified findings, fixes, test/build/security outcomes, limitations, and next actions. Leave branch on `master`; synchronize only via permitted fast-forward. | T11 | None | State exact evidence and commands. No GitHub push or other publication unless the user explicitly approves it. |
 | T15 | Fix B1 cancellation state mutation with a focused deferred-callback regression test; ensure stale async callbacks cannot update state after the run is cancelled. | `depends_on: [T7]` | `src/stores/generatorStore.ts` and its regression spec | Test cancellation during an awaited callback, then resolve it and assert no post-cancel mutation. Run focused test before the full suite. |
 | T16 | Fix B2 seed-zero handling consistently across frontend and Python bridge, with regression tests proving numeric zero is preserved. | `depends_on: [T7]` | `src/stores/generatorStore.ts`, `colabimageapi/pepper0_colab_api.py`, corresponding frontend/Python test files | Cover zero, positive seed, and missing seed distinctly. Do not change random/default seed semantics. |
 | T17 | Fix B3 compatible API support for `n` and `url` request fields, with mocked contract tests. | `depends_on: [T7]` | `colabimageapi/pepper0_colab_api.py` and corresponding Python API test file | Verify accepted inputs and correct backend behavior without making live provider calls. Preserve other API compatibility. |
-| T18 | Fix B4-B6 accessibility defects: accessible names for controls, keyboard-operable browse cards, and measured text contrast. Add focused UI/accessibility checks. | `depends_on: [T7]` | `src/components/ControlPanel.vue`, `src/views/BrowseImagesView.vue`, `src/App.vue`, `src/style.css`, corresponding UI specs | Verify accessible names, keyboard activation, and contrast after the changes. Keep visual behavior consistent aside from necessary contrast correction. |
+| T18 | Fix B4-B6 accessibility defects: accessible names for controls, keyboard-operable browse cards, and measured text contrast. Add focused UI/accessibility checks. | `depends_on: [T7]` | `src/components/ControlPanel.vue`, `src/components/BrowseImagesView.vue`, `src/App.vue`, `src/style.css`, corresponding UI specs | Verify accessible names, keyboard activation, and contrast after the changes. Keep visual behavior consistent aside from necessary contrast correction. |
 | T19 | Fix confirmed B7 Rust reader error handling with a bounded injected-`BufRead` regression test for persistent and transient errors; prevent repeated polling and lost progress. | `depends_on: [T7]` | `src-tauri/src/lib.rs` and Rust regression test | Test persistent `Err` termination/error propagation and transient `Err` preservation of previously parsed progress. Record test status in `BUGS.md`; do not leave the confirmed defect unresolved before advancing. |
 
 ## Regression Wave Order and Stop Rules
@@ -50,18 +50,18 @@ Run each wave in this exact order: **build → typecheck → lint → tests → 
 
 ## Bug Inventory
 
-Create `BUGS.md` during T7. Keep one row per distinct, evidence-backed issue and use exactly these inventory columns:
+Create `BUGS.md` during T7. Keep one row per distinct, evidence-backed issue and use exactly these inventory columns. The row below is a format example with placeholder values; it is not a tracked issue and must be replaced by real rows:
 
 | ID | Category | Severity | File:Line | Description | Reproduction | Root cause hypothesis | Assigned Subagent | Status |
 |---|---|---|---|---|---|---|---|
-| B-001 | _pending_ | _pending_ | _pending_ | _pending_ | _pending_ | _pending_ | _unassigned_ | _untriaged_ |
+| B-001 | _example category_ | _example severity_ | _example file:line_ | _example description_ | _example reproduction_ | _example hypothesis_ | _example owner_ | _example status_ |
 
 Severity: Critical (exploitable or data-loss blocker), High (major feature/security failure), Medium (bounded user-visible defect), Low (minor defect). Do not assign severity to unverified hypotheses.
 
 ## Current Audit Status
 
 - B1-B7 fixes and focused regressions passed: cancellation 1 test, Python 13 tests, UI 11 tests, and Rust reader 2 tests.
-- Regression wave: production build passed; root and app typechecks passed; frontend tests passed (94), Rust tests passed (33), and Python tests passed (13).
+- Regression wave: production build passed; root and app typechecks passed; frontend tests and Rust tests passed. The authoritative current counts and exact gate results are recorded in the Release verification section of [docs/ui-redesign-plan.md](docs/ui-redesign-plan.md); do not restate stale numbers here.
 - Lint is unavailable because no lint configuration/script is present.
 - Security gate: `npm audit` reported 13 vulnerabilities (4 moderate, 9 high); `npm audit --omit=dev` reported 5 high reports involving `vue/server-renderer`, `nanoid`, `postcss`, and `source-map-js`. These reports do not establish application exploitability. B8 remains deferred in `BUGS.md` at the user's direction. Security status is not passed, and no advisory remediation or dependency changes are implied.
 - Proceed with the requested build cleanup and local/GitHub sync work without treating the deferred security gate as passed. Revisit B8 advisory/dependency triage separately; any `npm audit fix` or other dependency/lockfile/config changes still require explicit user approval.
@@ -70,6 +70,6 @@ Severity: Critical (exploitable or data-loss blocker), High (major feature/secur
 
 - All four scans are separately completed and jointly triaged.
 - Every retained finding is either fixed with a regression test or explicitly listed as deferred with rationale and risk.
-- Frontend tests/build, Rust checks, bounded security review, and both Windows release paths have exact recorded results; unavailable checks are clearly marked.
+- Frontend tests/build, Rust checks, bounded security review, and the portable Windows release path have exact recorded results; unavailable checks are clearly marked.
 - Diff contains no unrelated changes, secrets, or unsafe cleanup.
 - Repository remains on `master`, and no remote push occurs without explicit approval.

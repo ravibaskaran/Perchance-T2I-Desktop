@@ -49,3 +49,12 @@ PORTABLE BUILD, CLEANUP AND GIT
 - Update README and design/architecture docs to distinguish implemented behavior, tested scope and outstanding limitations. Review the full diff and tests before committing. Commit coherent reviewed work units only, with corresponding tests and docs. I authorize pushing those reviewed commits to my configured GitHub fork to synchronize its intended branch, after verifying the remote, branch, fetch state and divergence. Do not force-push, rebase, reset, rewrite history or push to upstream. If divergence, branch ambiguity, secrets or unrelated changes make that unsafe, stop and ask. Do not commit unrelated pre-existing work without my explicit approval.
 - Report commits and push result, final local/remote commit comparison, remaining uncommitted files, completed tests and manual checks, portable artifact paths, skipped checks, known security issues and actionable next steps. Distinguish Git commit synchronization from a clean working tree.
 ```
+
+## Corrections to the preserved prompt
+
+The prompt above is kept verbatim as a historical record. Two lines in it do not match what actually happened, so read them with these corrections.
+
+- **Line 14 names "Ollama Cloud GLM 5.4" for the orchestrator.** No such model ID exists in the OpenCode catalog; the closest were `glm-5.2`, `glm-5.3` and `glm-5.3-flash`. The implementation and QA subagents actually ran on `ollama-cloud/deepseek-v4.1-flash:1017`, and the orchestrator session ran on `ollama-cloud/hy4`. The correct reading of line 14 is: pin the implementation and QA subagents to `ollama-cloud/deepseek-v4.1-flash:1017`, enumerate real IDs first, and never substitute silently.
+- **Line 46 allows "optionally distributed as a ZIP".** That option was not used. The 2026-12-03 release was folder-only, and current policy in `README.md` and `AGENTS.md` is a portable folder with no MSI or NSIS installer and no ZIP.
+
+Everything else in the prompt is a record of the original handoff, not current authorization. Current state lives in [ui-redesign-plan.md](ui-redesign-plan.md) and `README.md`.

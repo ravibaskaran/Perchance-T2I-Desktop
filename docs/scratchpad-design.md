@@ -258,6 +258,6 @@ available in the session snapshot.
   never include the user's positive or negative scratchpad context. Thumbnails are style samples,
   not user generations, and must not change when the tray is edited.
 - **Minimum height floor**: at the `1280x860` default window, the tray must leave the image stage
-  and history usable. `App.vue` keeps `.preview-area { min-height: 8rem }` and `HistoryPanel.vue`
+  and history usable. `src/style.css` keeps `.preview-area { min-height: 8rem }` and `HistoryPanel.vue`
   keeps `.history-panel { min-height: 0 }` with a fixed `9.25rem` (`min(22rem, 38vh)` expanded).
   Opening the tray must not collapse the stage or add shell scrollbars.
