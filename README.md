@@ -8,6 +8,10 @@
 
 Multi-backend desktop AI image studio for Windows, forked from [manh9011/Perchance-T2I-Desktop](https://github.com/manh9011/Perchance-T2I-Desktop). Built with **Tauri v2**, **Rust**, **Vue 3**, **TypeScript**, **Pinia**, and **PrimeVue 4**. The fork adds four interchangeable generation backends, a persistent prompt scratchpad, portable PNG prompt metadata, a dedicated Browse Images workspace, and a host-CPU optimized Windows 11 release pipeline.
 
+### Proposed UI redesign
+
+The new design is **planned, not yet implemented**: [visual design and reference renders](DESIGN.md), [proposed architecture](docs/ui-redesign-architecture.md), and [implementation and verification plan](docs/ui-redesign-plan.md). Optional FreeLLM prompt improvement is separate from, and tailored to, the selected image-generation model. The hosted text API's published contract was checked; an authenticated end-to-end test remains outstanding.
+
 ![Main UI](https://github.com/manh9011/Perchance-T2I-Desktop/blob/master/assets/main_ui.PNG?raw=true)
 
 ## ✨ Supported Providers (4 Backends)

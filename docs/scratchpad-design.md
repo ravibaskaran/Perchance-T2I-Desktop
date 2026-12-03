@@ -1,5 +1,7 @@
 # Persistent Scratchpad: Design Note
 
+**Redesign note:** This document describes the existing scratchpad and its merge contract. The proposed dedicated workspace is documented in [DESIGN.md](../DESIGN.md); it must preserve the contract below.
+
 Status: Implemented & Verified (Phase 1 + Phase 2 Slices 1-2 + Phase 3 QA).
 Scope of this note: the scratchpad concept, its state schema, merge semantics, cross-provider
 behaviour, and snapshot/PNG fidelity. UI component details describe the shipped panel and the

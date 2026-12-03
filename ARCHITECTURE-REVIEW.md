@@ -1,5 +1,7 @@
 # Architecture Review: Perchance-T2I-Desktop
 
+**Redesign note:** This is a historical/current-system review, not the proposed redesign. See [UI redesign architecture](docs/ui-redesign-architecture.md) and [design](DESIGN.md) for planned changes and their implementation status.
+
 **Scope:** `ravibaskaran/Perchance-T2I-Desktop`, forked from `manh9011/Perchance-T2I-Desktop` and cloned at `E:\tmp\perchance-t2i-desktop-fork`. Sections 1 to 4 are the read-only baseline audit taken at the fork point (upstream code, zero feature edits). Section 5 documents the implemented fork architecture as of `v2.0.2` (2026) and supersedes the planned extension points listed in Section 3.
 
 ## 1. High-Level Architecture
