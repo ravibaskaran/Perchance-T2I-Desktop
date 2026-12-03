@@ -594,7 +594,8 @@ const formattedPreviewNegative = computed(() =>
                     </template>
                 </Select>
                 <Button icon="pi pi-cog" v-tooltip.top="'Manage Providers & Models'" severity="secondary" size="small"
-                    @click="openActiveProviderSettings" data-testid="open-provider-settings" />
+                    @click="openActiveProviderSettings" data-testid="open-provider-settings"
+                    aria-label="Manage providers and models" />
             </div>
             <div class="provider-subtitle" data-testid="provider-subtitle">
                 <template v-if="isMossProvider">
@@ -765,9 +766,11 @@ const formattedPreviewNegative = computed(() =>
                 :placeholder="!isMossProvider && store.config.language !== 'en' ? `Prompt (auto translate ${currentLanguage.label} to EN)` : 'Prompt'" />
             <div class="side-actions">
                 <Button icon="pi pi-expand" severity="secondary" size="small" v-tooltip.top="'Expand'"
-                    @click="openPromptDialog('prompt')" class="action-btn" data-testid="expand-prompt-btn" />
+                    @click="openPromptDialog('prompt')" class="action-btn" data-testid="expand-prompt-btn"
+                    aria-label="Expand prompt" />
                 <Button v-if="store.config.prompt" icon="pi pi-times" severity="secondary" text size="small"
-                    class="action-btn clear-btn" @click="store.config.prompt = ''" />
+                    class="action-btn clear-btn" @click="store.config.prompt = ''" aria-label="Clear prompt"
+                    data-testid="clear-prompt-btn" />
             </div>
         </div>
 
@@ -779,9 +782,11 @@ const formattedPreviewNegative = computed(() =>
                 :placeholder="isMossProvider && mossCfgLocked ? 'Negative (ignored in Draft/Fast mode)' : isFreellmProvider ? 'Negative (ignored by FreeLLMAPI)' : 'Negative'" />
             <div class="side-actions">
                 <Button icon="pi pi-expand" severity="secondary" size="small" v-tooltip.top="'Expand'"
-                    @click="openPromptDialog('negative')" class="action-btn" />
+                    @click="openPromptDialog('negative')" class="action-btn"
+                    aria-label="Expand negative prompt" data-testid="expand-negative-prompt-btn" />
                 <Button v-if="store.config.negative" icon="pi pi-times" severity="secondary" text size="small"
-                    class="action-btn clear-btn" @click="store.config.negative = ''" />
+                    class="action-btn clear-btn" @click="store.config.negative = ''"
+                    aria-label="Clear negative prompt" data-testid="clear-negative-prompt-btn" />
             </div>
         </div>
 

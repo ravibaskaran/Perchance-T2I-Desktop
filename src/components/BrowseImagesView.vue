@@ -719,48 +719,53 @@ onBeforeUnmount(() => {
                             <article v-for="rec in section.items" :key="rec.id" class="tile-card" :class="{
                                 inspected: activeRecord?.id === rec.id,
                                 checked: selectedIds.has(rec.id),
-                            }" :data-testid="`browse-tile-${rec.id}`" @click="handleTileClick(rec)"
-                                @dblclick="openLoupe(rec)">
-                                <div class="tile-media">
-                                    <div v-if="rec.image.status === 'failed'" class="failed-tile">
-                                        <i class="pi pi-exclamation-triangle"></i>
-                                        <span>Failed Run</span>
-                                        <small>{{ rec.image.errorMessage || 'Generation interrupted' }}</small>
-                                    </div>
-                                    <div v-else-if="!rec.image.path" class="failed-tile">
-                                        <i class="pi pi-spinner pi-spin"></i>
-                                        <span>Loading...</span>
-                                    </div>
-                                    <img v-else :src="rec.image.path" :alt="rec.inspected.displayPrompt"
-                                        loading="lazy" />
-
-                                    <div class="tile-overlay">
-                                        <button type="button" class="overlay-btn" :class="{ checked: selectedIds.has(rec.id) }"
-                                            aria-label="Select image" @click.stop="toggleSelectId(rec.id)">
-                                            <i v-if="selectedIds.has(rec.id)" class="pi pi-check"></i>
-                                        </button>
-                                        <div class="overlay-right">
-                                            <button type="button" class="overlay-btn" title="Open Loupe"
-                                                @click.stop="openLoupe(rec)">
-                                                <i class="pi pi-expand"></i>
-                                            </button>
-                                            <button type="button" class="overlay-btn" title="Favorite (L)"
-                                                @click.stop="store.toggleFavoriteImage(rec.id)">
-                                                <i class="pi pi-heart-fill"
-                                                    :style="{ color: rec.image.likes > 0 ? '#f43f5e' : '#ffffff' }"></i>
-                                                <span v-if="rec.image.likes > 0" class="tabular">{{ rec.image.likes }}</span>
-                                            </button>
+                            }" :data-testid="`browse-tile-${rec.id}`" @dblclick="openLoupe(rec)">
+                                <button type="button" class="tile-main-action"
+                                    :aria-label="'Open image details: ' + (rec.inspected.displayPrompt || 'Untitled image')"
+                                    @click="handleTileClick(rec)">
+                                    <div class="tile-media">
+                                        <div v-if="rec.image.status === 'failed'" class="failed-tile">
+                                            <i class="pi pi-exclamation-triangle"></i>
+                                            <span>Failed Run</span>
+                                            <small>{{ rec.image.errorMessage || 'Generation interrupted' }}</small>
                                         </div>
-                                    </div>
+                                        <div v-else-if="!rec.image.path" class="failed-tile">
+                                            <i class="pi pi-spinner pi-spin"></i>
+                                            <span>Loading...</span>
+                                        </div>
+                                        <img v-else :src="rec.image.path" :alt="rec.inspected.displayPrompt"
+                                            loading="lazy" />
 
-                                    <span v-if="rec.isCurrentSession" class="session-badge">This session</span>
-                                </div>
-                                <div class="tile-meta">
-                                    <div class="tile-top-meta">
-                                        <span class="tile-model">{{ rec.inspected.modelName }}</span>
-                                        <span class="tile-dims tabular">{{ rec.inspected.width }}×{{ rec.inspected.height }}</span>
+                                        <span v-if="rec.isCurrentSession" class="session-badge">This session</span>
                                     </div>
-                                    <div class="tile-prompt">{{ rec.inspected.displayPrompt }}</div>
+                                    <div class="tile-meta">
+                                        <div class="tile-top-meta">
+                                            <span class="tile-model">{{ rec.inspected.modelName }}</span>
+                                            <span class="tile-dims tabular">{{ rec.inspected.width }}×{{ rec.inspected.height }}</span>
+                                        </div>
+                                        <div class="tile-prompt">{{ rec.inspected.displayPrompt }}</div>
+                                    </div>
+                                </button>
+                                <div class="tile-overlay">
+                                    <button type="button" class="overlay-btn" :class="{ checked: selectedIds.has(rec.id) }"
+                                        :aria-label="selectedIds.has(rec.id) ? 'Deselect image' : 'Select image'"
+                                        :aria-pressed="selectedIds.has(rec.id)" @click.stop="toggleSelectId(rec.id)">
+                                        <i v-if="selectedIds.has(rec.id)" class="pi pi-check"></i>
+                                    </button>
+                                    <div class="overlay-right">
+                                        <button type="button" class="overlay-btn" title="Open Loupe"
+                                            aria-label="Open image in Loupe" @click.stop="openLoupe(rec)">
+                                            <i class="pi pi-expand"></i>
+                                        </button>
+                                        <button type="button" class="overlay-btn" title="Favorite (L)"
+                                            :aria-label="rec.image.likes > 0 ? 'Remove image from favorites' : 'Add image to favorites'"
+                                            :aria-pressed="rec.image.likes > 0"
+                                            @click.stop="store.toggleFavoriteImage(rec.id)">
+                                            <i class="pi pi-heart-fill"
+                                                :style="{ color: rec.image.likes > 0 ? '#f43f5e' : '#ffffff' }"></i>
+                                            <span v-if="rec.image.likes > 0" class="tabular">{{ rec.image.likes }}</span>
+                                        </button>
+                                    </div>
                                 </div>
                             </article>
                         </div>
@@ -1399,6 +1404,7 @@ onBeforeUnmount(() => {
 }
 
 .tile-card {
+    position: relative;
     border-radius: 8px;
     border: 1px solid var(--app-border);
     background: var(--app-card);
@@ -1407,6 +1413,24 @@ onBeforeUnmount(() => {
     flex-direction: column;
     cursor: pointer;
     transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.tile-main-action {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+
+.tile-main-action:focus-visible {
+    outline: 3px solid var(--app-accent);
+    outline-offset: -4px;
 }
 
 .tile-card:hover {
@@ -1458,18 +1482,22 @@ onBeforeUnmount(() => {
 .tile-overlay {
     position: absolute;
     inset: 0 0 auto 0;
+    z-index: 1;
     padding: 0.45rem;
     display: flex;
     align-items: center;
     justify-content: space-between;
     background: linear-gradient(to bottom, rgba(0, 0, 0, 0.58), transparent);
     opacity: 0;
+    pointer-events: none;
     transition: opacity 0.15s ease;
 }
 
 .tile-card:hover .tile-overlay,
+.tile-card:focus-within .tile-overlay,
 .tile-card.checked .tile-overlay {
     opacity: 1;
+    pointer-events: auto;
 }
 
 .overlay-right {
@@ -1492,6 +1520,12 @@ onBeforeUnmount(() => {
     gap: 0.25rem;
     font-size: 0.7rem;
     cursor: pointer;
+}
+
+.overlay-btn:focus-visible {
+    outline: 2px solid #ffffff;
+    outline-offset: 2px;
+    box-shadow: 0 0 0 4px rgba(0, 0, 0, 0.78);
 }
 
 .overlay-btn.checked {

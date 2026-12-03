@@ -202,6 +202,19 @@ export interface PromptGroup {
     createdAt: Date;
 }
 
+interface ActiveGenerationRun {
+    provider: ProviderId;
+    group?: PromptGroup;
+    cancelled: boolean;
+}
+
+// Keep run ownership out of Pinia state so it is never persisted or restored.
+const activeGenerationRuns = new WeakMap<object, ActiveGenerationRun>();
+
+function isActiveGenerationRun(store: object, run: ActiveGenerationRun): boolean {
+    return !run.cancelled && activeGenerationRuns.get(store) === run;
+}
+
 // Create a hash key from config (excluding seed, count, useSeed)
 function getConfigHash(config: Partial<PromptGroupConfig>): string {
     const provider = config.provider || 'proxy';
@@ -413,7 +426,8 @@ export const useGeneratorStore = defineStore('generator', {
             return group;
         },
 
-        addImageToGroup(groupId: string, image: GeneratedImage) {
+        addImageToGroup(groupId: string, image: GeneratedImage, generationRun?: ActiveGenerationRun) {
+            if (generationRun && !isActiveGenerationRun(this, generationRun)) return;
             const group = this.promptGroups.find(g => g.id === groupId);
             if (group) {
                 group.images.unshift(image);
@@ -429,7 +443,13 @@ export const useGeneratorStore = defineStore('generator', {
             }
         },
 
-        updateGroupImage(groupId: string, imageId: string, updates: Partial<GeneratedImage>) {
+        updateGroupImage(
+            groupId: string,
+            imageId: string,
+            updates: Partial<GeneratedImage>,
+            generationRun?: ActiveGenerationRun
+        ) {
+            if (generationRun && !isActiveGenerationRun(this, generationRun)) return;
             const group = this.promptGroups.find(g => g.id === groupId);
             if (group) {
                 const imgIndex = group.images.findIndex(img => img.id === imageId);
@@ -618,6 +638,11 @@ export const useGeneratorStore = defineStore('generator', {
 
         async generate() {
             if (this.isGenerating) return;
+            const run: ActiveGenerationRun = {
+                provider: this.config.provider || 'proxy',
+                cancelled: false,
+            };
+            activeGenerationRuns.set(this, run);
             this.isGenerating = true;
             this.lastGenerationError = '';
 
@@ -625,7 +650,7 @@ export const useGeneratorStore = defineStore('generator', {
                 // Freeze editable draft at invocation time so mid-flight edits cannot mutate history.
                 const frozenDraft: GeneratorConfig = {
                     ...this.config,
-                    provider: this.config.provider || 'proxy',
+                    provider: run.provider,
                 };
 
                 // Freeze the staging scratchpad too: edits mid-flight must not leak into this batch.
@@ -642,15 +667,15 @@ export const useGeneratorStore = defineStore('generator', {
                 const frozenSample = freezeSampleFeed(this);
 
                 if (frozenDraft.provider === 'moss') {
-                    await this.generateMoss(frozenDraft, frozenScratchpad);
+                    await this.generateMoss(frozenDraft, frozenScratchpad, run);
                     return;
                 }
                 if (frozenDraft.provider === 'pollinations') {
-                    await this.generatePollinations(frozenDraft, frozenScratchpad, frozenSample);
+                    await this.generatePollinations(frozenDraft, frozenScratchpad, frozenSample, run);
                     return;
                 }
                 if (frozenDraft.provider === 'freellm') {
-                    await this.generateFreeLlm(frozenDraft, frozenScratchpad);
+                    await this.generateFreeLlm(frozenDraft, frozenScratchpad, run);
                     return;
                 }
 
@@ -682,6 +707,7 @@ export const useGeneratorStore = defineStore('generator', {
 
                 // Translate prompt if Vietnamese
                 const translation = await translateForGeneration(frozenDraft, frozenScratchpad);
+                if (!isActiveGenerationRun(this, run)) return;
                 const translatedFromLanguage = translation.translatedFromLanguage;
 
                 // Prepare config for API (translated)
@@ -699,6 +725,7 @@ export const useGeneratorStore = defineStore('generator', {
                     autoTrigger: effectiveAutoTrigger,
                     ...scratchpadRequestedFields(frozenScratchpad),
                 });
+                run.group = group;
                 this.selectedGroup = group;
 
                 const count = frozenDraft.count;
@@ -756,9 +783,10 @@ export const useGeneratorStore = defineStore('generator', {
                         format: 'png',
                         snapshot,
                     };
-                    this.addImageToGroup(group.id, pendingImage);
+                    this.addImageToGroup(group.id, pendingImage, run);
 
                     tasks.push(async () => {
+                        if (!isActiveGenerationRun(this, run)) return;
                         try {
                             let blob: Blob;
                             try {
@@ -767,9 +795,11 @@ export const useGeneratorStore = defineStore('generator', {
                                     preResolved: resolvedStrings,
                                 });
                             } catch (firstErr) {
+                                if (!isActiveGenerationRun(this, run)) return;
                                 if (isPepper0Colab && !preloadedForBatch && isColabBootstrapError(firstErr)) {
                                     preloadedForBatch = true;
                                     const preloadRes = await modelsStore.preloadColabWeights();
+                                    if (!isActiveGenerationRun(this, run)) return;
                                     if (!preloadRes.ok) {
                                         throw firstErr;
                                     }
@@ -781,24 +811,27 @@ export const useGeneratorStore = defineStore('generator', {
                                     throw firstErr;
                                 }
                             }
+                            if (!isActiveGenerationRun(this, run)) return;
                             if (blob) {
                                 await saveToCache(tempId, blob);
+                                if (!isActiveGenerationRun(this, run)) return;
                                 const objectUrl = URL.createObjectURL(blob);
                                 this.updateGroupImage(group.id, tempId, {
                                     path: objectUrl,
                                     status: 'completed',
                                     errorMessage: undefined,
-                                });
+                                }, run);
                             } else {
                                 throw new Error("No image blob returned");
                             }
                         } catch (e) {
+                            if (!isActiveGenerationRun(this, run)) return;
                             const errMsg = e instanceof Error ? e.message : String(e);
                             console.error("Single image generation failed", e);
                             this.updateGroupImage(group.id, tempId, {
                                 status: 'failed',
                                 errorMessage: errMsg,
-                            });
+                            }, run);
                         }
                     });
                 }
@@ -807,11 +840,13 @@ export const useGeneratorStore = defineStore('generator', {
                 if (customModel && isColabLocalUrl(customModel.url)) {
                     await modelsStore.runWithColabLock(async () => {
                         for (const runTask of tasks) {
+                            if (!isActiveGenerationRun(this, run)) break;
                             await runTask();
                         }
                     });
                 } else if (customModel) {
                     for (const runTask of tasks) {
+                        if (!isActiveGenerationRun(this, run)) break;
                         await runTask();
                     }
                 } else {
@@ -819,15 +854,23 @@ export const useGeneratorStore = defineStore('generator', {
                 }
 
             } catch (error) {
+                if (!isActiveGenerationRun(this, run)) return;
                 const msg = error instanceof Error ? error.message : String(error);
                 this.lastGenerationError = msg;
                 console.error("Generation batch failed:", error);
             } finally {
-                this.isGenerating = false;
+                if (isActiveGenerationRun(this, run)) {
+                    activeGenerationRuns.delete(this);
+                    this.isGenerating = false;
+                }
             }
         },
 
-        async generateFreeLlm(frozenDraft: GeneratorConfig, frozenScratchpad: FrozenScratchpad) {
+        async generateFreeLlm(
+            frozenDraft: GeneratorConfig,
+            frozenScratchpad: FrozenScratchpad,
+            run: ActiveGenerationRun
+        ) {
             const freellmStore = useFreellmStore();
             const blockReason = freellmStore.getPreFlightBlockReason(
                 mergePromptSegment(
@@ -845,6 +888,7 @@ export const useGeneratorStore = defineStore('generator', {
             const modelName = freellmStore.effectiveModelName;
 
             const translation = await translateForGeneration(frozenDraft, frozenScratchpad);
+            if (!isActiveGenerationRun(this, run)) return;
             const translatedFromLanguage = translation.translatedFromLanguage;
 
             const apiConfig: GeneratorConfig = {
@@ -859,10 +903,11 @@ export const useGeneratorStore = defineStore('generator', {
                 model: modelId,
                 ...scratchpadRequestedFields(frozenScratchpad),
             });
+            run.group = group;
             this.selectedGroup = group;
 
             let remaining = frozenDraft.count;
-            while (remaining > 0) {
+            while (remaining > 0 && isActiveGenerationRun(this, run)) {
                 const chunkCount = Math.min(4, remaining);
                 remaining -= chunkCount;
                 const resolved = resolvePromptStrings(apiConfig, translation.scratchpad);
@@ -909,7 +954,7 @@ export const useGeneratorStore = defineStore('generator', {
                         likes: 0,
                         format: 'png',
                         snapshot: baseSnapshot,
-                    });
+                    }, run);
                 }
 
                 try {
@@ -919,6 +964,7 @@ export const useGeneratorStore = defineStore('generator', {
                         height: frozenDraft.height,
                         n: chunkCount,
                     });
+                    if (!isActiveGenerationRun(this, run)) return;
 
                     for (let i = 0; i < pendingIds.length; i++) {
                         const id = pendingIds[i];
@@ -927,7 +973,7 @@ export const useGeneratorStore = defineStore('generator', {
                             this.updateGroupImage(group.id, id, {
                                 status: 'failed',
                                 errorMessage: 'Missing image data from FreeLLMAPI response.',
-                            });
+                            }, run);
                             continue;
                         }
                         const binary = atob(item.base64);
@@ -938,6 +984,7 @@ export const useGeneratorStore = defineStore('generator', {
                         const mime = item.mimeType || 'image/png';
                         const blob = new Blob([bytes], { type: mime });
                         await saveToCache(id, blob);
+                        if (!isActiveGenerationRun(this, run)) return;
                         const objectUrl = URL.createObjectURL(blob);
                         const format = mime.includes('png') ? 'png' : mime.includes('webp') ? 'webp' : 'jpg';
                         this.updateGroupImage(group.id, id, {
@@ -951,15 +998,16 @@ export const useGeneratorStore = defineStore('generator', {
                                 modelName: res.provider ? `${res.model || modelId} (${res.provider})` : modelName,
                                 endpointLabel: res.routedVia || freellmStore.endpointHost,
                             },
-                        });
+                        }, run);
                     }
                 } catch (err) {
+                    if (!isActiveGenerationRun(this, run)) return;
                     const msg = err instanceof Error ? err.message : String(err);
                     for (const id of pendingIds) {
                         this.updateGroupImage(group.id, id, {
                             status: 'failed',
                             errorMessage: msg,
-                        });
+                        }, run);
                     }
                 }
             }
@@ -968,7 +1016,8 @@ export const useGeneratorStore = defineStore('generator', {
         async generatePollinations(
             frozenDraft: GeneratorConfig,
             frozenScratchpad: FrozenScratchpad,
-            frozenSample: FrozenSampleFeed
+            frozenSample: FrozenSampleFeed,
+            run: ActiveGenerationRun
         ) {
             const pollinationsStore = usePollinationsStore();
             const blockReason = pollinationsStore.getPreFlightBlockReason(
@@ -992,6 +1041,7 @@ export const useGeneratorStore = defineStore('generator', {
             );
 
             const translation = await translateForGeneration(frozenDraft, frozenScratchpad);
+            if (!isActiveGenerationRun(this, run)) return;
             const translatedFromLanguage = translation.translatedFromLanguage;
 
             const apiConfig: GeneratorConfig = {
@@ -1006,10 +1056,11 @@ export const useGeneratorStore = defineStore('generator', {
                 model: modelId,
                 ...scratchpadRequestedFields(frozenScratchpad),
             });
+            run.group = group;
             this.selectedGroup = group;
 
             const count = frozenDraft.count;
-            for (let i = 0; i < count; i++) {
+            for (let i = 0; i < count && isActiveGenerationRun(this, run); i++) {
                 const tempId = crypto.randomUUID();
                 const reqSeed = frozenDraft.useSeed && frozenDraft.seed >= 0
                     ? frozenDraft.seed + i
@@ -1068,7 +1119,7 @@ export const useGeneratorStore = defineStore('generator', {
                     likes: 0,
                     format: 'jpg',
                     snapshot,
-                });
+                }, run);
 
                 try {
                     const referenceImages = selectedSamples.length > 0
@@ -1078,6 +1129,7 @@ export const useGeneratorStore = defineStore('generator', {
                               )
                           )
                         : undefined;
+                    if (!isActiveGenerationRun(this, run)) return;
                     const res = await pollinationsStore.runGeneration({
                         prompt: resolved.prompt,
                         negativePrompt: resolved.negative,
@@ -1091,6 +1143,7 @@ export const useGeneratorStore = defineStore('generator', {
                               }
                             : {}),
                     });
+                    if (!isActiveGenerationRun(this, run)) return;
                     const binary = atob(res.base64);
                     const bytes = new Uint8Array(binary.length);
                     for (let j = 0; j < binary.length; j += 1) {
@@ -1099,6 +1152,7 @@ export const useGeneratorStore = defineStore('generator', {
                     const mime = res.mimeType || 'image/jpeg';
                     const blob = new Blob([bytes], { type: mime });
                     await saveToCache(tempId, blob);
+                    if (!isActiveGenerationRun(this, run)) return;
                     const objectUrl = URL.createObjectURL(blob);
                     const format = mime.includes('png') ? 'png' : mime.includes('webp') ? 'webp' : 'jpg';
                     this.updateGroupImage(group.id, tempId, {
@@ -1106,18 +1160,23 @@ export const useGeneratorStore = defineStore('generator', {
                         format,
                         status: 'completed',
                         errorMessage: undefined,
-                    });
+                    }, run);
                 } catch (err) {
+                    if (!isActiveGenerationRun(this, run)) return;
                     const msg = err instanceof Error ? err.message : String(err);
                     this.updateGroupImage(group.id, tempId, {
                         status: 'failed',
                         errorMessage: msg,
-                    });
+                    }, run);
                 }
             }
         },
 
-        async generateMoss(frozenDraft: GeneratorConfig, frozenScratchpad: FrozenScratchpad) {
+        async generateMoss(
+            frozenDraft: GeneratorConfig,
+            frozenScratchpad: FrozenScratchpad,
+            run: ActiveGenerationRun
+        ) {
             const mossStore = useMossStore();
             // Pre-flight only cares about the draft + scratchpad; the style template never adds a prompt on its own.
             const mossPrompt = mergePromptSegment(
@@ -1170,6 +1229,7 @@ export const useGeneratorStore = defineStore('generator', {
             };
 
             const group = this.findOrCreateGroup(groupConfig);
+            run.group = group;
             this.selectedGroup = group;
 
             const requestId = crypto.randomUUID();
@@ -1206,7 +1266,7 @@ export const useGeneratorStore = defineStore('generator', {
                 capturedAt: new Date().toISOString(),
             };
 
-            for (let i = 0; i < frozenMoss.batch; i++) {
+            for (let i = 0; i < frozenMoss.batch && isActiveGenerationRun(this, run); i++) {
                 const tempId = crypto.randomUUID();
                 pendingIds.push(tempId);
                 this.addImageToGroup(group.id, {
@@ -1219,10 +1279,11 @@ export const useGeneratorStore = defineStore('generator', {
                     likes: 0,
                     format: 'webp',
                     snapshot: snapshotTemplate,
-                });
+                }, run);
             }
 
             try {
+                if (!isActiveGenerationRun(this, run)) return;
                 const res = await mossStore.runGeneration({
                     requestId,
                     prompt: resolvedMoss.prompt,
@@ -1235,25 +1296,27 @@ export const useGeneratorStore = defineStore('generator', {
                     seed: frozenMoss.seed,
                     batch: frozenMoss.batch,
                 });
+                if (!isActiveGenerationRun(this, run)) return;
 
                 if (res.cancelled) {
                     for (const id of pendingIds) {
                         this.updateGroupImage(group.id, id, {
                             status: 'failed',
                             errorMessage: 'Cancelled by user.',
-                        });
+                        }, run);
                     }
                     return;
                 }
 
                 for (let i = 0; i < pendingIds.length; i++) {
+                    if (!isActiveGenerationRun(this, run)) return;
                     const id = pendingIds[i];
                     const item = res.images[i];
                     if (!item) {
                         this.updateGroupImage(group.id, id, {
                             status: 'failed',
                             errorMessage: 'Missing image item from Space response.',
-                        });
+                        }, run);
                         continue;
                     }
                     const binary = atob(item.base64);
@@ -1264,6 +1327,7 @@ export const useGeneratorStore = defineStore('generator', {
                     const mime = item.mimeType || 'image/webp';
                     const blob = new Blob([bytes], { type: mime });
                     await saveToCache(id, blob);
+                    if (!isActiveGenerationRun(this, run)) return;
                     const objectUrl = URL.createObjectURL(blob);
                     this.updateGroupImage(group.id, id, {
                         seed: item.seed,
@@ -1272,35 +1336,65 @@ export const useGeneratorStore = defineStore('generator', {
                         path: objectUrl,
                         status: 'completed',
                         errorMessage: undefined,
-                    });
+                    }, run);
                 }
             } catch (e) {
+                if (!isActiveGenerationRun(this, run)) return;
                 const msg = e instanceof Error ? e.message : String(e);
                 for (const id of pendingIds) {
                     this.updateGroupImage(group.id, id, {
                         status: 'failed',
                         errorMessage: msg,
-                    });
+                    }, run);
                 }
                 throw e;
             }
         },
 
         async cancelActiveGeneration() {
-            let cancelled = false;
-            if (this.config.provider === 'moss') {
-                const mossStore = useMossStore();
-                cancelled = await mossStore.cancelGeneration();
+            const run = activeGenerationRuns.get(this);
+            if (!run) {
+                if (this.selectedGroup) {
+                    for (const img of this.selectedGroup.images) {
+                        if (img.status === 'pending') {
+                            img.status = 'failed';
+                            img.errorMessage = 'Cancelled by user.';
+                        }
+                    }
+                }
+                this.isGenerating = false;
+                return true;
             }
-            if (this.selectedGroup) {
-                for (const img of this.selectedGroup.images) {
+            if (run.cancelled) return true;
+
+            if (run.group) {
+                for (const img of run.group.images) {
                     if (img.status === 'pending') {
-                        img.status = 'failed';
-                        img.errorMessage = 'Cancelled by user.';
+                        this.updateGroupImage(run.group.id, img.id, {
+                            status: 'failed',
+                            errorMessage: 'Cancelled by user.',
+                        }, run);
                     }
                 }
             }
-            this.isGenerating = false;
+
+            // Invalidate before awaiting provider cancellation so late callbacks cannot mutate this run.
+            run.cancelled = true;
+            let cancelled = false;
+            if (run.provider === 'moss') {
+                const mossStore = useMossStore();
+                cancelled = await mossStore.cancelGeneration();
+                if (activeGenerationRuns.get(this) === run) {
+                    activeGenerationRuns.delete(this);
+                    this.isGenerating = false;
+                }
+                return cancelled || true;
+            }
+            // Other providers do not expose an abort signal; invalidate their client-side results instead.
+            if (activeGenerationRuns.get(this) === run) {
+                activeGenerationRuns.delete(this);
+                this.isGenerating = false;
+            }
             return cancelled || true;
         },
 

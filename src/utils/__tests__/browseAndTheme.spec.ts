@@ -235,6 +235,37 @@ describe('Dark/Light/System theming, session isolation, and Browse Images UI', (
         expect(browse.emitted('switch-to-create')).toBeTruthy();
     });
 
+    it('exposes browse image cards as named, keyboard-focusable actions', async () => {
+        const store = useGeneratorStore();
+        store.promptGroups = [makeGroup({
+            id: 'accessible-card',
+            sessionId: store.currentSessionId,
+            promptText: 'misty garden path',
+        })];
+
+        const browse = mount(BrowseImagesView, {
+            global: {
+                plugins: [PrimeVue],
+                directives: { tooltip: Tooltip },
+            },
+        });
+        await flushPromises();
+
+        const tile = browse.get('[data-testid="browse-tile-accessible-card-img-1"]');
+        const action = tile.get('button.tile-main-action');
+        expect(action.element.tagName).toBe('BUTTON');
+        expect((action.element as HTMLButtonElement).tabIndex).toBe(0);
+        expect(action.attributes('aria-label')).toBe('Open image details: misty garden path');
+        expect(tile.findAll('.tile-overlay button').map((button) => button.attributes('aria-label'))).toEqual([
+            'Select image',
+            'Open image in Loupe',
+            'Add image to favorites',
+        ]);
+
+        await action.trigger('click');
+        expect(browse.find('.inspector-drawer').exists()).toBe(true);
+    });
+
     describe('ImagePreview stage auto-fit', () => {
         const stageRect = (width: number, height: number): DOMRect => ({
             width,

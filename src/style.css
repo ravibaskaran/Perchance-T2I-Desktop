@@ -22,10 +22,10 @@
     --app-text: #111827;
     --app-text-muted: #4b5563;
     --app-text-subtle: #6b7280;
-    --app-accent: #059669;
+    --app-accent: #047857;
     --app-accent-fg: #ffffff;
-    --app-accent-soft: rgba(5, 150, 105, 0.12);
-    --app-accent-border: rgba(5, 150, 105, 0.35);
+    --app-accent-soft: rgba(4, 120, 87, 0.12);
+    --app-accent-border: rgba(4, 120, 87, 0.35);
     --app-danger: #dc2626;
     --app-danger-soft: rgba(220, 38, 38, 0.1);
     --app-danger-border: rgba(220, 38, 38, 0.32);

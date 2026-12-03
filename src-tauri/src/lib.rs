@@ -63,6 +63,16 @@ fn extract_progress(line: &str) -> Option<u32> {
     None
 }
 
+fn for_each_line<R: BufRead>(
+    reader: R,
+    mut handle_line: impl FnMut(String),
+) -> std::io::Result<()> {
+    for line in reader.lines() {
+        handle_line(line?);
+    }
+    Ok(())
+}
+
 fn temp_file_path(prefix: &str, extension: &str) -> PathBuf {
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -202,7 +212,7 @@ async fn run_realesrgan(
         let stdout_task = std::thread::spawn(move || {
             if let Some(stdout) = stdout {
                 let reader = BufReader::new(stdout);
-                for line in reader.lines().flatten() {
+                for_each_line(reader, |line| {
                     println!("[realesrgan][stdout] {line}");
                     if let Some(progress) = extract_progress(&line) {
                         let _ = app_handle_stdout.emit(
@@ -214,14 +224,15 @@ async fn run_realesrgan(
                             },
                         );
                     }
-                }
+                })?;
             }
+            Ok::<_, std::io::Error>(())
         });
 
         let stderr_task = std::thread::spawn(move || {
             if let Some(stderr) = stderr {
                 let reader = BufReader::new(stderr);
-                for line in reader.lines().flatten() {
+                for_each_line(reader, |line| {
                     eprintln!("[realesrgan][stderr] {line}");
                     if let Some(progress) = extract_progress(&line) {
                         let _ = app_handle_stderr.emit(
@@ -233,21 +244,44 @@ async fn run_realesrgan(
                             },
                         );
                     }
-                }
+                })?;
             }
+            Ok::<_, std::io::Error>(())
         });
 
         let status = child
             .wait()
             .map_err(|e| format!("Failed to wait for RealESRGAN: {e}"))?;
 
-        let _ = stdout_task.join();
-        let _ = stderr_task.join();
+        let stdout_result = stdout_task
+            .join()
+            .map_err(|_| "RealESRGAN stdout reader thread panicked".to_string())
+            .and_then(|result| {
+                result.map_err(|error| format!("Failed to read RealESRGAN stdout: {error}"))
+            });
+        let stderr_result = stderr_task
+            .join()
+            .map_err(|_| "RealESRGAN stderr reader thread panicked".to_string())
+            .and_then(|result| {
+                result.map_err(|error| format!("Failed to read RealESRGAN stderr: {error}"))
+            });
 
         if !status.success() {
             cleanup_temp_file(&input_path);
             cleanup_temp_file(&output_path);
             return Err(format!("RealESRGAN exited with status: {status}"));
+        }
+
+        if let Err(error) = stdout_result {
+            cleanup_temp_file(&input_path);
+            cleanup_temp_file(&output_path);
+            return Err(error);
+        }
+
+        if let Err(error) = stderr_result {
+            cleanup_temp_file(&input_path);
+            cleanup_temp_file(&output_path);
+            return Err(error);
         }
 
         let mut output_bytes =
@@ -605,6 +639,98 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn persistent_reader_errors_are_returned_without_retrying() {
+        use std::cell::Cell;
+        use std::io::Read;
+        use std::rc::Rc;
+
+        struct PersistentErrorReader {
+            attempts: Rc<Cell<usize>>,
+        }
+
+        impl Read for PersistentErrorReader {
+            fn read(&mut self, _buffer: &mut [u8]) -> std::io::Result<usize> {
+                let attempt = self.attempts.get();
+                self.attempts.set(attempt + 1);
+                if attempt < 3 {
+                    Err(std::io::Error::new(
+                        std::io::ErrorKind::Other,
+                        "injected persistent read error",
+                    ))
+                } else {
+                    Ok(0)
+                }
+            }
+        }
+
+        let attempts = Rc::new(Cell::new(0));
+        let reader = BufReader::new(PersistentErrorReader {
+            attempts: Rc::clone(&attempts),
+        });
+        let error = for_each_line(reader, |_| {}).expect_err("reader error must be returned");
+
+        assert_eq!(error.kind(), std::io::ErrorKind::Other);
+        assert_eq!(attempts.get(), 1, "stop after the first read error");
+    }
+
+    #[test]
+    fn transient_reader_error_stops_progress_forwarding_and_is_returned() {
+        use std::cell::Cell;
+        use std::io::Read;
+        use std::rc::Rc;
+
+        struct ErrorThenDataReader {
+            attempts: Rc<Cell<usize>>,
+            step: u8,
+        }
+
+        impl Read for ErrorThenDataReader {
+            fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+                self.attempts.set(self.attempts.get() + 1);
+                match self.step {
+                    0 => {
+                        self.step = 1;
+                        let prefix = b"40% complete\n50";
+                        buffer[..prefix.len()].copy_from_slice(prefix);
+                        Ok(prefix.len())
+                    }
+                    1 => {
+                        self.step = 2;
+                        Err(std::io::Error::new(
+                            std::io::ErrorKind::Other,
+                            "injected one-time read error",
+                        ))
+                    }
+                    2 => {
+                        self.step = 3;
+                        let suffix = b"% complete\n60% complete\n";
+                        buffer[..suffix.len()].copy_from_slice(suffix);
+                        Ok(suffix.len())
+                    }
+                    _ => Ok(0),
+                }
+            }
+        }
+
+        let attempts = Rc::new(Cell::new(0));
+        let reader = BufReader::with_capacity(
+            64,
+            ErrorThenDataReader {
+                attempts: Rc::clone(&attempts),
+                step: 0,
+            },
+        );
+        let mut forwarded = Vec::new();
+        let error = for_each_line(reader, |line| forwarded.push(line))
+            .expect_err("read error must be returned");
+
+        assert_eq!(error.kind(), std::io::ErrorKind::Other);
+        assert_eq!(forwarded, vec!["40% complete"]);
+        assert_eq!(extract_progress(&forwarded[0]), Some(40));
+        assert_eq!(attempts.get(), 2, "do not resume after a read error");
+    }
 
     struct TempDir(PathBuf);
 

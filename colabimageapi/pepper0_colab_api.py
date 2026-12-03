@@ -509,8 +509,8 @@ def generate(input_payload: dict):
     height = int(values.get("height", 1024))
     steps = int(values.get("steps", 30))
     cfg = float(values.get("cfg", 5.0))
-    seed = int(values.get("seed", 0))
-    if seed <= 0:
+    seed = int(values.get("seed", -1))
+    if seed == -1:
         seed = int.from_bytes(os.urandom(4), "big") or 1
 
     lora_strength = float(values.get("lora_strength", 0.7))
@@ -1245,7 +1245,7 @@ class Pepper0GenerateRequest(BaseModel):
         default=None,
         description="Direct height in pixels (overrides aspect_ratio, aligned to 8).",
     )
-    seed: int = Field(default=0, description="Random seed (<= 0 = auto-generate random seed).")
+    seed: int = Field(default=-1, description="Random seed (-1 = auto-generate; 0 is a valid seed).")
     steps: int = Field(default=30, ge=1, le=100, description="Number of sampling steps (default 30).")
     cfg: float = Field(default=5.0, ge=1.0, le=20.0, description="CFG scale (default 5.0).")
     lora_strength: float = Field(
@@ -1269,11 +1269,18 @@ class OpenAIImageCompatRequest(BaseModel):
 
     model: str = Field(default="pepper0-janku-v5", description="Model name identifier.")
     prompt: str = Field(..., description="Prompt describing the image to generate.")
+    n: int = Field(
+        default=1,
+        ge=1,
+        le=10,
+        strict=True,
+        description="Number of images to generate (1-10, sequentially on the single Colab GPU).",
+    )
     negative_prompt: str = Field(default="")
     size: str = Field(default="1024x1024", description="Image dimensions as WxH (e.g., '1024x1024', '1344x768').")
     steps: int = Field(default=30, ge=1, le=100)
     cfg: float = Field(default=5.0, ge=1.0, le=20.0)
-    seed: int = Field(default=0)
+    seed: int = Field(default=-1, description="Random seed (-1 = auto-generate; 0 is a valid seed).")
     lora_strength: float = Field(default=0.7, ge=0.0, le=2.0)
     auto_trigger: bool = Field(default=True)
     response_format: Literal["b64_json", "url"] = Field(default="b64_json")
@@ -1461,6 +1468,15 @@ def openai_compatible_generations(req: OpenAIImageCompatRequest):
     """
     Endpoint compatible with standard OpenAI Image Generation API.
     """
+    if req.response_format == "url":
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                "response_format='url' is unsupported because this local bridge does not expose generated images "
+                "through a public URL. Use 'b64_json'."
+            ),
+        )
+
     if RUNNER is None:
         raise HTTPException(status_code=500, detail="Runner has not been initialized.")
 
@@ -1477,27 +1493,29 @@ def openai_compatible_generations(req: OpenAIImageCompatRequest):
         "auto_trigger": req.auto_trigger,
     }
 
+    images = []
     try:
-        result = RUNNER.generate_image(payload)
+        for _ in range(req.n):
+            result = RUNNER.generate_image(payload)
+            local_path = Path(result["local_path"])
+            images.append(
+                {
+                    "b64_json": base64.b64encode(local_path.read_bytes()).decode("utf-8"),
+                    "local_path": str(local_path),
+                    "revised_prompt": req.prompt,
+                    "seed": result["seed"],
+                }
+            )
     except Exception as exc:
         safe_err = _sanitize_secret(str(exc))
         logger.error("Error during image generation on Colab: %s", safe_err)
         raise HTTPException(status_code=500, detail=safe_err) from exc
 
-    local_path = Path(result["local_path"])
-    b64_data = base64.b64encode(local_path.read_bytes()).decode("utf-8")
-
     return {
         "created": int(time.time()),
         "model": req.model,
-        "seed": result["seed"],
-        "data": [
-            {
-                "b64_json": b64_data if req.response_format == "b64_json" else None,
-                "local_path": str(local_path),
-                "revised_prompt": req.prompt,
-            }
-        ],
+        "seed": images[0]["seed"],
+        "data": images,
     }
 
 
