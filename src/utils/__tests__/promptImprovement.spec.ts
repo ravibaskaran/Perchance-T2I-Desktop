@@ -246,6 +246,12 @@ describe('image target resolution', () => {
 
     it('resolves a selected FreeLLMAPI image model as an adapter-verified family', () => {
         const target = freeLlmTarget();
+        const otherModel = resolveImageTarget(
+            snapshot({
+                provider: 'freellm',
+                freellm: { selectedModelId: 'another-model', customModelId: '' },
+            }),
+        );
         expect(target).toMatchObject({
             provider: 'freellm',
             modelId: 'flux-1-schnell',
@@ -254,6 +260,8 @@ describe('image target resolution', () => {
             isVerified: true,
             isGeneric: false,
         });
+        expect(otherModel.modelId).toBe('another-model');
+        expect(resolvePromptProfile(otherModel)).toEqual(resolvePromptProfile(target));
     });
 
     it('claims MOSS identity only for the default Space host, not any 9-argument Space', () => {
@@ -342,12 +350,24 @@ describe('prompt profiles', () => {
         expect(freeLlmProfile.kind).toBe('family');
         expect(colabProfile.guidance).not.toBe(freeLlmProfile.guidance);
         expect(colabProfile.guidance).toContain('negative prompt');
-        expect(freeLlmProfile.guidance).toContain('no negative prompt');
+        expect(freeLlmProfile.guidance).toContain('does not add a negative prompt');
+        expect(freeLlmProfile.guidance).toContain('including syntax-like text');
+        expect(freeLlmProfile.guidance).toContain('selected model may interpret it');
+        expect(freeLlmProfile.guidance).toContain('exact downstream image model');
+        expect(freeLlmProfile.guidance).not.toContain('no negative prompt, trigger words or weight syntax reach');
 
         const draft = 'a lighthouse on a cliff';
         const colabMessages = buildImprovementMessages(draft, colabTarget(), colabProfile);
         const freeLlmMessages = buildImprovementMessages(draft, freeLlmTarget(), freeLlmProfile);
         expect(colabMessages[1].content).not.toBe(freeLlmMessages[1].content);
+
+        const syntaxLikeDraft = '(lighthouse:1.2), <trigger-token>';
+        const syntaxLikeMessages = buildImprovementMessages(
+            syntaxLikeDraft,
+            freeLlmTarget(),
+            freeLlmProfile,
+        );
+        expect(syntaxLikeMessages[1].content).toContain(syntaxLikeDraft);
     });
 
     it('records source, capture date, own version and cited evidence for every profile', () => {

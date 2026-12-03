@@ -31,6 +31,10 @@ const translationLabel = computed(() =>
 );
 
 const hasAnyText = computed(() => scratchpadStore.positiveText.length > 0 || scratchpadStore.negativeText.length > 0);
+
+const emit = defineEmits<{
+    (event: 'clear-requested', target: 'positive' | 'negative' | 'all'): void;
+}>();
 </script>
 
 <template>
@@ -61,7 +65,7 @@ const hasAnyText = computed(() => scratchpadStore.positiveText.length > 0 || scr
                         @click="scratchpadStore.placement = 'append'">Append</button>
                 </div>
                 <button v-if="hasAnyText" type="button" class="sp-text-btn" data-testid="scratchpad-clear-all"
-                    @click="scratchpadStore.clearAll()">Clear all</button>
+                    @click="embedded ? emit('clear-requested', 'all') : scratchpadStore.clearAll()">Clear all</button>
                 <button v-if="!embedded" type="button" class="sp-text-btn" data-testid="scratchpad-hide-btn"
                     title="Hide scratchpad" @click="scratchpadStore.setOpen(false)">Hide</button>
             </div>
@@ -77,7 +81,8 @@ const hasAnyText = computed(() => scratchpadStore.positiveText.length > 0 || scr
                     </label>
                     <span class="sp-count tabular" data-testid="scratchpad-pos-count">{{ scratchpadStore.positiveText.trim().length }}</span>
                     <button type="button" class="sp-clear" data-testid="scratchpad-pos-clear"
-                        :disabled="!scratchpadStore.positiveText" @click="scratchpadStore.clearPositive()">Clear</button>
+                        :disabled="!scratchpadStore.positiveText"
+                        @click="embedded ? emit('clear-requested', 'positive') : scratchpadStore.clearPositive()">Clear</button>
                 </div>
                 <textarea v-model="scratchpadStore.positiveText" data-testid="scratchpad-pos-input" rows="2"
                     class="sp-textarea" :class="{ dimmed: !scratchpadStore.positiveEnabled }"
@@ -96,7 +101,8 @@ const hasAnyText = computed(() => scratchpadStore.positiveText.length > 0 || scr
                         {{ negativeIgnoredLabel }}
                     </span>
                     <button type="button" class="sp-clear" data-testid="scratchpad-neg-clear"
-                        :disabled="!scratchpadStore.negativeText" @click="scratchpadStore.clearNegative()">Clear</button>
+                        :disabled="!scratchpadStore.negativeText"
+                        @click="embedded ? emit('clear-requested', 'negative') : scratchpadStore.clearNegative()">Clear</button>
                 </div>
                 <textarea v-model="scratchpadStore.negativeText" data-testid="scratchpad-neg-input" rows="2"
                     class="sp-textarea" :class="{ dimmed: !scratchpadStore.negativeEnabled }"

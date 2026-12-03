@@ -9,6 +9,8 @@ import ScratchpadPanel from '../../components/ScratchpadPanel.vue';
 import ControlPanel from '../../components/ControlPanel.vue';
 import SavedPromptDock from '../../components/SavedPromptDock.vue';
 import BrowseImagesView from '../../components/BrowseImagesView.vue';
+import ScratchpadWorkspace from '../../components/ScratchpadWorkspace.vue';
+import SettingsWorkspace from '../../components/SettingsWorkspace.vue';
 import { localStoragePlugin } from '../persistencePlugin';
 import { useGeneratorStore, type GeneratorConfig, type PromptGroup } from '../../stores/generatorStore';
 import {
@@ -611,6 +613,68 @@ describe('Phase 2: persistent scratchpad UI', () => {
         expect(scratchpad.isOpen).toBe(false);
         await nextTick();
         expect(wrapper.find('[data-testid="scratchpad-pos-input"]').exists()).toBe(false);
+    });
+
+    it('requires confirmation before clearing from the embedded Scratchpad workspace editor', async () => {
+        const scratchpad = useScratchpadStore();
+        scratchpad.positiveText = 'golden hour';
+        scratchpad.negativeText = 'watermark';
+        confirmRequireMock.mockClear();
+
+        const wrapper = mount(ScratchpadWorkspace, {
+            global: {
+                plugins: [PrimeVue],
+                directives: { tooltip: Tooltip },
+            },
+        });
+        await flushPromises();
+
+        await wrapper.get('[data-testid="scratchpad-clear-all"]').trigger('click');
+        expect(scratchpad.positiveText).toBe('golden hour');
+        expect(scratchpad.negativeText).toBe('watermark');
+        expect(confirmRequireMock).toHaveBeenCalledTimes(1);
+        confirmRequireMock.mock.calls[0][0].accept();
+        expect(scratchpad.positiveText).toBe('');
+        expect(scratchpad.negativeText).toBe('');
+    });
+
+    it('shows a fresh error status after a credential refresh failure instead of stale saved state', async () => {
+        const freellm = useFreellmStore();
+        const pollinations = usePollinationsStore();
+        const moss = useMossStore();
+        const wrapper = mount(SettingsWorkspace, {
+            global: {
+                plugins: [PrimeVue],
+                directives: { tooltip: Tooltip },
+                stubs: { ModelManager: true },
+            },
+        });
+        await flushPromises();
+
+        freellm.tokenStatus.configured = true;
+        pollinations.tokenStatus.configured = true;
+        moss.tokenStatus.configured = true;
+        const freellmRefresh = vi.spyOn(freellm, 'refreshTokenStatus')
+            .mockResolvedValueOnce({ configured: true, source: 'credential_manager', keyringAvailable: true })
+            .mockResolvedValueOnce(null);
+        vi.spyOn(pollinations, 'refreshTokenStatus').mockResolvedValue({
+            configured: true, source: 'credential_manager', keyringAvailable: true,
+        });
+        vi.spyOn(moss, 'refreshTokenStatus').mockResolvedValue({
+            configured: true, source: 'credential_manager', keyringAvailable: true,
+        });
+
+        await wrapper.get('[data-testid="settings-check-status"]').trigger('click');
+        await flushPromises();
+        expect(wrapper.get('[data-testid="settings-provider-freellm"] [data-testid="settings-provider-status"]')
+            .text()).toBe('Credential saved');
+
+        await wrapper.get('[data-testid="settings-check-status"]').trigger('click');
+        await flushPromises();
+        expect(freellmRefresh).toHaveBeenCalledTimes(2);
+        expect(wrapper.get('[data-testid="settings-provider-freellm"] [data-testid="settings-provider-status"]')
+            .text()).toBe('Could not check');
+        expect(wrapper.get('[data-testid="settings-status"]').text()).toContain('Some saved credential statuses could not be read');
     });
 
     it('explains when negative context is not sent or is auto-translated', async () => {

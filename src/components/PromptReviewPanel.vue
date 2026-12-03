@@ -88,6 +88,7 @@ onBeforeUnmount(() => {
         <p v-if="props.showDisclosure" class="prp-disclosure" data-testid="prompt-review-disclosure">
             Improve prompt sends your positive draft and the selected image-model context to
             {{ props.hostLabel }}. Scratchpad, negative prompt, style, images and history are not sent.
+            Your saved FreeLLM key is sent to this host in an authorization header.
         </p>
 
         <dl class="prp-meta">

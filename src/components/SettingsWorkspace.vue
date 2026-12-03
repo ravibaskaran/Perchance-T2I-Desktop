@@ -89,36 +89,38 @@ const openProviderSettings = (tab: ProviderSettingsSection) => {
 };
 
 const checking = ref(false);
-const checked = ref(false);
+const credentialCheckResults = ref<Partial<Record<NonNullable<ProviderRow['tokenKey']>, boolean | null>>>({});
 const statusMessage = ref('');
-
-const configuredFor = (key: ProviderRow['tokenKey']): boolean => {
-    if (key === 'freellm') return freellmStore.tokenStatus.configured;
-    if (key === 'pollinations') return pollinationsStore.tokenStatus.configured;
-    if (key === 'moss') return mossStore.tokenStatus.configured;
-    return false;
-};
 
 /** Never report "connected" from a stored flag; only a credential check can. */
 const statusFor = (row: ProviderRow): string => {
     if (row.tokenKey === null) return 'Live check in provider settings';
     if (checking.value) return 'Checking';
-    if (!checked.value) return 'Not checked';
-    return configuredFor(row.tokenKey) ? 'Credential saved' : 'No credential saved';
+    const result = credentialCheckResults.value[row.tokenKey];
+    if (result === undefined) return 'Not checked';
+    if (result === null) return 'Could not check';
+    return result ? 'Credential saved' : 'No credential saved';
 };
 
 const checkCredentials = async () => {
     checking.value = true;
     statusMessage.value = 'Checking saved credentials';
     try {
-        await Promise.all([
+        const results = await Promise.all([
             freellmStore.refreshTokenStatus(),
             pollinationsStore.refreshTokenStatus(),
             mossStore.refreshTokenStatus(),
         ]);
-        checked.value = true;
-        statusMessage.value = 'Saved credential status updated. A saved credential is not a live connection.';
+        credentialCheckResults.value = {
+            freellm: results[0]?.configured ?? null,
+            pollinations: results[1]?.configured ?? null,
+            moss: results[2]?.configured ?? null,
+        };
+        statusMessage.value = results.some((result) => result === null)
+            ? 'Some saved credential statuses could not be read. A saved credential is not a live connection.'
+            : 'Saved credential status updated. A saved credential is not a live connection.';
     } catch {
+        credentialCheckResults.value = { freellm: null, pollinations: null, moss: null };
         statusMessage.value = 'Saved credentials could not be read on this device.';
     } finally {
         checking.value = false;

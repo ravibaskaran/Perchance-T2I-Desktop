@@ -124,7 +124,7 @@ const requestClear = (target: 'positive' | 'negative' | 'all') => {
                 </div>
 
                 <div class="ws-panel">
-                    <ScratchpadPanel embedded />
+                    <ScratchpadPanel embedded @clear-requested="requestClear" />
                 </div>
 
                 <section class="ws-section" aria-labelledby="scratchpad-preview-title">

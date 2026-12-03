@@ -429,7 +429,7 @@ export const useMossStore = defineStore('moss', {
             return null;
         },
 
-        async refreshTokenStatus(): Promise<MossTokenStatus> {
+        async refreshTokenStatus(): Promise<MossTokenStatus | null> {
             if (!isTauri()) {
                 this.tokenStatus = { configured: false, source: 'none', keyringAvailable: false };
                 return this.tokenStatus;
@@ -439,7 +439,7 @@ export const useMossStore = defineStore('moss', {
                 this.tokenStatus = res;
                 return res;
             } catch {
-                return this.tokenStatus;
+                return null;
             }
         },
 

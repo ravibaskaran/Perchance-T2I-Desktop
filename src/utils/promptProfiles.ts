@@ -83,13 +83,16 @@ const PROFILES: readonly PromptProfile[] = [
             'src/stores/pollinationsStore.ts: effectiveModelId is customModelId or the selected model id',
         ],
     },
+    // FreeLLM catalog IDs are dynamic and adapter-opaque. Keep this at the verified
+    // transport-family level unless an exact model and its prompt semantics have
+    // primary-source support; the adapter itself cannot verify downstream syntax.
     {
         id: PROFILE_KEYS.freeLlmImage,
         kind: 'family',
-        version: 1,
+        version: 2,
         label: 'FreeLLMAPI image endpoint (adapter-verified)',
         guidance:
-            'This target is the FreeLLMAPI image endpoint. The adapter sends one positive prompt string with size and count only, and no negative prompt, trigger words or weight syntax reach the image model from this app. Write one plain, self-contained descriptive prompt that preserves the draft subject, intent and constraints. Do not mention generation mechanics.',
+            'This target uses the app FreeLLMAPI image adapter, which passes one positive prompt string with size, count, response format and an optional model ID; it does not add a negative prompt or inject trigger or weighting syntax. Any text already present in the draft, including syntax-like text, is still passed as part of that string, and the selected model may interpret it. The exact downstream image model and its prompt syntax are not verified by this adapter profile, so prefer a plain, self-contained descriptive prompt that preserves the draft subject, intent and constraints. Do not mention generation mechanics.',
         source: 'Application source audit',
         capturedAt: '2026-12-03',
         evidence: [

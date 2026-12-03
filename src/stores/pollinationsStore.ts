@@ -94,7 +94,7 @@ export const usePollinationsStore = defineStore('pollinations', {
             void this.refreshTokenStatus();
         },
 
-        async refreshTokenStatus(): Promise<MossTokenStatus> {
+        async refreshTokenStatus(): Promise<MossTokenStatus | null> {
             if (!isTauri()) {
                 this.tokenStatus = { configured: false, source: 'none', keyringAvailable: false };
                 return this.tokenStatus;
@@ -104,7 +104,7 @@ export const usePollinationsStore = defineStore('pollinations', {
                 this.tokenStatus = res;
                 return res;
             } catch {
-                return this.tokenStatus;
+                return null;
             }
         },
 

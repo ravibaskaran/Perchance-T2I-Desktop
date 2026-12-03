@@ -214,7 +214,7 @@ describe('Improve prompt: outbound request', () => {
         const disclosure = panel.get('[data-testid="improve-disclosure"]').text();
         expect(disclosure).toContain('freellm.internal.test');
         expect(disclosure).toContain('Scratchpad');
-        expect(disclosure).toContain('credentials');
+        expect(disclosure).toContain('FreeLLM key is sent to this host in an authorization header');
         expect(disclosure).not.toContain('caliverse.com');
 
         await panel.get('[data-testid="improve-prompt-btn"]').trigger('click');
@@ -499,7 +499,8 @@ describe('Improve prompt: accessibility and geometry', () => {
         expect(label.text()).toBe('Text model');
         expect(input.attributes('aria-describedby')).toBe('iph-model-hint');
         expect(panel.get('#iph-model-hint').text()).toContain('Any catalog text-model id');
-        expect(panel.get('[data-testid="improve-disclosure"]').text()).toContain('not sent');
+        expect(panel.get('[data-testid="improve-disclosure"]').text()).toContain('not included in the prompt');
+        expect(panel.get('[data-testid="improve-disclosure"]').text()).toContain('authorization header');
     });
 
     it('moves focus into the review and back to Improve on Escape', async () => {

@@ -175,7 +175,7 @@ export const useFreellmStore = defineStore('freellm', {
             this.baseUrl = normalizeFreeLlmUrlInput(raw);
         },
 
-        async refreshTokenStatus(): Promise<MossTokenStatus> {
+        async refreshTokenStatus(): Promise<MossTokenStatus | null> {
             if (!isTauri()) {
                 this.tokenStatus = { configured: false, source: 'none', keyringAvailable: false };
                 return this.tokenStatus;
@@ -185,7 +185,7 @@ export const useFreellmStore = defineStore('freellm', {
                 this.tokenStatus = res;
                 return res;
             } catch {
-                return this.tokenStatus;
+                return null;
             }
         },
 

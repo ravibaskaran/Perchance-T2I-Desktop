@@ -114,7 +114,8 @@ onBeforeUnmount(() => machine.close());
         <p class="iph-disclosure" data-testid="improve-disclosure">
             Improve prompt sends your positive draft and the selected image-model context (a safe
             provider and model label) to {{ freellmStore.endpointHost }}. Scratchpad, negative
-            prompt, styles, images, history, endpoints and credentials are not sent.
+            prompt, styles, images, history and endpoint details are not included in the prompt. Your saved
+            FreeLLM key is sent to this host in an authorization header.
         </p>
 
         <div v-if="stale" class="iph-stale" role="status" aria-live="polite" data-testid="improve-stale">
