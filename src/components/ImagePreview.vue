@@ -197,20 +197,20 @@ const handleDownload = async () => {
 </script>
 
 <template>
-    <div ref="containerRef" class="preview-container" data-testid="preview-container" @wheel="handleWheel"
-        @mousedown="handleMouseDown" @mousemove="handleMouseMove" @mouseup="handleMouseUp" @mouseleave="handleMouseUp"
-        @dblclick="resetZoom">
+    <div ref="containerRef" class="preview-container" data-testid="preview-container" role="group"
+        aria-label="Image stage" @wheel="handleWheel" @mousedown="handleMouseDown" @mousemove="handleMouseMove"
+        @mouseup="handleMouseUp" @mouseleave="handleMouseUp" @dblclick="resetZoom">
         <div v-if="store.selectedImage" class="viewport">
 
-            <div v-if="store.selectedImage.status === 'pending'" class="centered-content">
+            <div v-if="store.selectedImage.status === 'pending'" class="centered-content" role="status"
+                aria-live="polite">
                 <ProgressSpinner />
                 <p>Generating...</p>
             </div>
 
-            <div v-else-if="store.selectedImage.status === 'failed'" class="centered-content failed-box"
-                style="color: var(--p-red-500);">
-                <i class="pi pi-exclamation-triangle" style="font-size: 3rem;"></i>
-                <p style="font-size: 1.25rem; margin: 0;">Generation Failed</p>
+            <div v-else-if="store.selectedImage.status === 'failed'" class="centered-content failed-box" role="alert">
+                <i class="pi pi-exclamation-triangle failed-icon" aria-hidden="true"></i>
+                <p class="failed-title">Generation Failed</p>
                 <div v-if="store.selectedImage.errorMessage" class="failed-detail" data-testid="failed-detail"
                     @wheel.stop>
                     {{ store.selectedImage.errorMessage }}
@@ -230,9 +230,9 @@ const handleDownload = async () => {
                 </div>
 
                 <!-- Corner Overlays -->
-                <div class="overlay top-left" :style="{ opacity: store.selectedImage.likes > 0 ? 1 : 0.7 }">
-                    <i class="pi pi-heart-fill"
-                        :style="{ color: store.selectedImage.likes > 0 ? 'var(--p-red-500)' : 'var(--p-surface-600)' }"></i>
+                <div class="overlay top-left" :style="{ opacity: store.selectedImage.likes > 0 ? 1 : 0.85 }">
+                    <i class="pi pi-heart-fill" :class="{ liked: store.selectedImage.likes > 0 }" aria-hidden="true"></i>
+                    <span class="sr-only">Likes:</span>
                     {{ store.selectedImage.likes || 0 }}
                 </div>
 
@@ -246,20 +246,22 @@ const handleDownload = async () => {
 
                 <div class="action-controls" v-if="store.selectedImage.status === 'completed'">
                     <Button v-if="!isTauriApp" icon="pi pi-bolt" severity="primary" rounded size="small"
-                        @click="showUpscaleDialog = true" v-tooltip.left="'Upscale Image (WebSR)'" />
+                        @click="showUpscaleDialog = true" v-tooltip.left="'Upscale Image (WebSR)'"
+                        aria-label="Upscale image with WebSR" />
                     <Button v-if="isTauriApp" icon="pi pi-arrow-up" severity="info" rounded size="small"
-                        @click="showUpscaleDialogV2 = true" v-tooltip.left="'Upscale Image (RealESRGAN)'" />
+                        @click="showUpscaleDialogV2 = true" v-tooltip.left="'Upscale Image (RealESRGAN)'"
+                        aria-label="Upscale image with RealESRGAN" />
                     <Button icon="pi pi-download" severity="secondary" rounded size="small" @click="handleDownload"
-                        v-tooltip.left="'Download Image'" />
+                        v-tooltip.left="'Download Image'" aria-label="Download image" />
                     <Button v-if="scale !== 1" icon="pi pi-refresh" severity="secondary" rounded size="small"
-                        @click="resetZoom" v-tooltip.left="'Reset Zoom'" />
-                    <span v-if="scale !== 1" class="zoom-level">{{ Math.round(scale * 100) }}%</span>
+                        @click="resetZoom" v-tooltip.left="'Reset Zoom'" aria-label="Reset zoom" />
+                    <span v-if="scale !== 1" class="zoom-level" aria-live="polite">{{ Math.round(scale * 100) }}%</span>
                 </div>
             </template>
         </div>
-        <div v-else class="centered-content">
-            <i class="pi pi-image" style="font-size: 3rem; color: var(--app-text-muted);"></i>
-            <p style="font-size: 1.15rem; margin: 0; color: var(--app-text-muted);">Ready to generate in this session</p>
+        <div v-else class="centered-content" role="status">
+            <i class="pi pi-image empty-icon" aria-hidden="true"></i>
+            <p class="empty-title">Ready to generate in this session</p>
             <Button v-if="store.priorSessionGroups.length > 0"
                 :label="`Browse Previous Sessions (${store.totalImagesCount})`" icon="pi pi-images" size="small"
                 severity="secondary" outlined @click="emit('open-browse')" data-testid="preview-open-browse" />
@@ -323,12 +325,11 @@ const handleDownload = async () => {
 
 .overlay {
     position: absolute;
-    background: rgba(0, 0, 0, 0.6);
+    background: var(--app-overlay-bg);
     padding: 0.25rem 0.65rem;
     border-radius: 1rem;
     font-size: 0.75rem;
-    color: white;
-    backdrop-filter: blur(4px);
+    color: var(--app-overlay-text);
     pointer-events: none;
     z-index: 5;
     display: flex;
@@ -364,8 +365,8 @@ const handleDownload = async () => {
 }
 
 .zoom-level {
-    background: rgba(0, 0, 0, 0.6);
-    color: white;
+    background: var(--app-overlay-bg);
+    color: var(--app-overlay-text);
     padding: 0.15rem 0.5rem;
     border-radius: 0.5rem;
     font-size: 0.7rem;
@@ -374,6 +375,36 @@ const handleDownload = async () => {
     /* Fixed width to prevent layout shift */
     display: inline-block;
     text-align: center;
+}
+
+.overlay .pi-heart-fill {
+    color: var(--app-overlay-text);
+}
+
+.overlay .pi-heart-fill.liked {
+    color: var(--app-danger);
+}
+
+.empty-icon {
+    font-size: 3rem;
+    color: var(--app-text-muted);
+}
+
+.empty-title {
+    font-size: 1.15rem;
+    margin: 0;
+    color: var(--app-text-muted);
+}
+
+.failed-icon {
+    font-size: 3rem;
+    color: var(--app-danger);
+}
+
+.failed-title {
+    font-size: 1.25rem;
+    margin: 0;
+    color: var(--app-danger);
 }
 
 .failed-box {

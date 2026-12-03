@@ -1,11 +1,16 @@
 # Persistent Scratchpad: Design Note
 
-**Redesign note:** This document describes the existing scratchpad and its merge contract. The proposed dedicated workspace is documented in [DESIGN.md](../DESIGN.md); it must preserve the contract below.
+**Redesign note:** This document describes the existing scratchpad and its merge contract. The dedicated workspace is implemented (see [DESIGN.md](../DESIGN.md)) and preserves the contract below.
 
 Status: Implemented & Verified (Phase 1 + Phase 2 Slices 1-2 + Phase 3 QA).
 Scope of this note: the scratchpad concept, its state schema, merge semantics, cross-provider
-behaviour, and snapshot/PNG fidelity. UI component details describe the shipped panel and the
-pipeline contract it depends on.
+behaviour, and snapshot/PNG fidelity. UI details describe the shipped dedicated workspace and
+the pipeline contract it depends on.
+
+Evidence levels used below: **implemented** means the code is in the tree, **tested
+automatically** means a Vitest test asserts it, and **unverified** means no live or native check
+was run. Restart persistence is implemented and covered at the store level, but has not been
+re-checked in a packaged build.
 
 ## 1. Concept
 
@@ -49,6 +54,10 @@ One trigger and one source of truth (`scratchpadStore`):
    - The Edit Prompt & Preview dialog renders `resolvePromptStrings(store.config)` and highlights
      draft tokens (`.highlight`) apart from scratchpad tokens (`.highlight-scratchpad`), so the
      user can see exactly which part of the final prompt came from the tray.
+3. **Dedicated workspace** `ScratchpadWorkspace.vue` (the Scratchpad tab in the shell) renders the
+   same `ScratchpadPanel.vue` beside a resolved final-prompt preview with source highlighting,
+   so the tray and the workspace share one store and cannot diverge. Navigation does not change
+   drafts or enable flags.
 
 `isOpen` defaults to `false`: existing users see no layout change until they open the tray, and
 the last open/closed state is restored on the next launch.
@@ -81,6 +90,11 @@ Persistence: `'scratchpad'` is added to `persistedStores` in `persistencePlugin.
 transient keys, so every key above survives a restart. Nothing secret is stored here.
 
 ## 4. Deterministic merge order and normalisation
+
+Code locations: `normalizeScratchpadSegment` and `mergePromptSegment` are exported from
+`src/stores/scratchpadStore.ts`. `resolvePromptStrings` is in `src/utils/textToImageApi.ts`
+(lines 35 to 63). `src/utils/styleResolver.ts` holds only `resolveStyle()`, not the merge or
+resolve helpers.
 
 ### 4.1 `normalizeScratchpadSegment(raw)`
 
@@ -149,7 +163,7 @@ const frozenScratchpad = {
 | `proxy` (Community Proxy & custom/Colab JSON) | `resolvePromptStrings(perImageConfig, frozenScratchpad)` | merged `prompt` + `negative` via `style.prompt/negative`, then `{prompt}`/`{negative}`/`{negative_prompt}` placeholders in custom templates. |
 | `pollinations` (Pollinations Direct) | `resolvePromptStrings(apiConfig, frozenScratchpad)` | merged `prompt` and `negativePrompt` to `pollinationsStore.runGeneration`. |
 | `freellm` (FreeLLMAPI) | `resolvePromptStrings(apiConfig, frozenScratchpad)` | merged `prompt` to `freellmStore.runGeneration`. The API has no negative channel, so the negative context is recorded in the snapshot but not sent; the UI keeps the existing dimmed "Negative (ignored by FreeLLMAPI)" hint. |
-| `moss` (HF Spaces / Gradio ZeroGPU) | `mergePromptSegment` directly (no art style; MOSS uses `No Style`) | merged `prompt` and `negative` to `mossStore.runGeneration`, and the same merged pair in `snapshot.resolved`. In `draft_3step` / `fast_6step` the server locks guidance/negative, so the merged negative is still passed and recorded for fidelity while the UI keeps dimming the negative field. |
+| `moss` (HF Spaces / Gradio ZeroGPU) | `resolvePromptStrings(perImageConfig, frozenScratchpad)` | Art styles apply here too (`src/stores/generatorStore.ts`, around lines 1210 to 1214; covered by `src/utils/__tests__/sampleFolder.spec.ts` around lines 640 to 671), so the style template wraps the merged prompt as for the other providers. The merged `prompt` and `negative` go to `mossStore.runGeneration` and the same pair is stored in `snapshot.resolved`. In `draft_3step` / `fast_6step` the server locks guidance and negative, so the merged negative is still passed and recorded for fidelity while the UI keeps dimming the negative field. |
 
 Pre-flight guards use the **effective merged positive prompt**
 (`mergePromptSegment(frozenDraft.prompt, …)`), so a user with an empty draft but a non-empty
@@ -172,6 +186,13 @@ Applied identically on `proxy`, `pollinations` and `freellm`:
 
 MOSS does not translate (existing behaviour): MOSS forces `language: 'en'` and the UI already
 warns that auto-translation is ignored on HF Spaces.
+
+**Limitation:** the language picker in `ControlPanel.vue` offers 12 options, but
+`translateForGeneration()` (`src/stores/generatorStore.ts`, lines 168 to 195) returns the draft
+and scratchpad unchanged for every code except `vi`. Only Vietnamese is translated. Chinese,
+Spanish, French, German, Japanese, Korean, Russian, Portuguese, Italian and Thai reach the
+provider as typed, even though the prompt placeholder says the text will be auto-translated.
+English needs no translation. This is existing behaviour, not a regression from the redesign.
 
 ## 7. Snapshot and restore fidelity
 
@@ -214,10 +235,11 @@ available in the session snapshot.
 
 1. **Slice 1 (done)**: design note, `scratchpadStore`, `resolvePromptStrings` merge,
    `persistencePlugin`, snapshot + PNG metadata fields, provider pipeline wiring, tests.
-2. **Slice 2 (done)**: `ScratchpadPanel.vue`, header pill (the only trigger), inspector
-   scratchpad display.
-3. **Slice 3 (partial)**: badge states and ARIA labels ship with the panel; keyboard shortcuts
-   and an open/close animation are not implemented. Phase 3 QA results are in Section 10.
+2. **Slice 2 (done)**: `ScratchpadPanel.vue`, header pill (the only trigger inside Create),
+   inspector scratchpad display.
+3. **Slice 3 (done for the redesign)**: the dedicated `ScratchpadWorkspace.vue` tab and the
+   inline tray share one store and one merge path; badge states and ARIA labels ship. An
+   open/close animation is still not implemented. Phase 3 QA results are in Section 10.
 
 ## 9. Open risks
 

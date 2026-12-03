@@ -1,0 +1,587 @@
+<script setup lang="ts">
+import { computed, ref } from 'vue';
+import ModelManager, { type ProviderSettingsSection } from './ModelManager.vue';
+import { useGeneratorStore } from '../stores/generatorStore';
+import { useThemeStore, type ThemePreference } from '../stores/themeStore';
+import { useModelsStore } from '../stores/modelsStore';
+import { useFreellmStore } from '../stores/freellmStore';
+import { usePollinationsStore } from '../stores/pollinationsStore';
+import { useMossStore } from '../stores/mossStore';
+import { useNavigationStore } from '../stores/navigationStore';
+
+type SettingsSection = 'connections' | 'generation' | 'appearance' | 'storage' | 'advanced';
+
+const store = useGeneratorStore();
+const themeStore = useThemeStore();
+const modelsStore = useModelsStore();
+const freellmStore = useFreellmStore();
+const pollinationsStore = usePollinationsStore();
+const mossStore = useMossStore();
+const nav = useNavigationStore();
+
+const sections: Array<{ id: SettingsSection; label: string; icon: string }> = [
+    { id: 'connections', label: 'Connections', icon: 'pi pi-link' },
+    { id: 'generation', label: 'Generation', icon: 'pi pi-sliders-h' },
+    { id: 'appearance', label: 'Appearance', icon: 'pi pi-sun' },
+    { id: 'storage', label: 'Storage', icon: 'pi pi-database' },
+    { id: 'advanced', label: 'Advanced', icon: 'pi pi-wrench' },
+];
+
+const activeSection = ref<SettingsSection>('connections');
+const modelManagerVisible = ref(false);
+const modelManagerTab = ref<ProviderSettingsSection>('builtin');
+
+const themeOptions: Array<{ value: ThemePreference; label: string; icon: string }> = [
+    { value: 'system', label: 'System', icon: 'pi pi-desktop' },
+    { value: 'light', label: 'Light', icon: 'pi pi-sun' },
+    { value: 'dark', label: 'Dark', icon: 'pi pi-moon' },
+];
+
+interface ProviderRow {
+    id: ProviderSettingsSection;
+    name: string;
+    detail: string;
+    tokenKey: 'freellm' | 'pollinations' | 'moss' | null;
+    testId: string;
+}
+
+const providerRows: ProviderRow[] = [
+    {
+        id: 'builtin',
+        name: 'Community Proxy',
+        detail: 'Built-in worker and any custom HTTP endpoints you configured.',
+        tokenKey: null,
+        testId: 'settings-open-builtin',
+    },
+    {
+        id: 'colab',
+        name: 'Local Colab & Endpoints',
+        detail: 'Diffusers Colab bridge, endpoint editor, model sync and bridge diagnostics.',
+        tokenKey: null,
+        testId: 'settings-open-colab',
+    },
+    {
+        id: 'pollinations',
+        name: 'Pollinations',
+        detail: 'Authenticated image models, catalog refresh and safe mode.',
+        tokenKey: 'pollinations',
+        testId: 'settings-open-pollinations',
+    },
+    {
+        id: 'freellm',
+        name: 'FreeLLMAPI',
+        detail: 'Self-hosted image catalog, model sync and model import.',
+        tokenKey: 'freellm',
+        testId: 'settings-open-freellm',
+    },
+    {
+        id: 'moss',
+        name: 'HF Spaces',
+        detail: 'Gradio space profiles, token status, queue estimate and ping.',
+        tokenKey: 'moss',
+        testId: 'settings-open-moss',
+    },
+];
+
+const openProviderSettings = (tab: ProviderSettingsSection) => {
+    modelManagerTab.value = tab;
+    modelManagerVisible.value = true;
+};
+
+const checking = ref(false);
+const checked = ref(false);
+const statusMessage = ref('');
+
+const configuredFor = (key: ProviderRow['tokenKey']): boolean => {
+    if (key === 'freellm') return freellmStore.tokenStatus.configured;
+    if (key === 'pollinations') return pollinationsStore.tokenStatus.configured;
+    if (key === 'moss') return mossStore.tokenStatus.configured;
+    return false;
+};
+
+/** Never report "connected" from a stored flag; only a credential check can. */
+const statusFor = (row: ProviderRow): string => {
+    if (row.tokenKey === null) return 'Live check in provider settings';
+    if (checking.value) return 'Checking';
+    if (!checked.value) return 'Not checked';
+    return configuredFor(row.tokenKey) ? 'Credential saved' : 'No credential saved';
+};
+
+const checkCredentials = async () => {
+    checking.value = true;
+    statusMessage.value = 'Checking saved credentials';
+    try {
+        await Promise.all([
+            freellmStore.refreshTokenStatus(),
+            pollinationsStore.refreshTokenStatus(),
+            mossStore.refreshTokenStatus(),
+        ]);
+        checked.value = true;
+        statusMessage.value = 'Saved credential status updated. A saved credential is not a live connection.';
+    } catch {
+        statusMessage.value = 'Saved credentials could not be read on this device.';
+    } finally {
+        checking.value = false;
+    }
+};
+
+const providerLabel = computed(() => {
+    const labels: Record<string, string> = {
+        proxy: 'Community Proxy / Local',
+        pollinations: 'Pollinations',
+        freellm: 'FreeLLMAPI',
+        moss: 'HF Spaces',
+    };
+    return labels[store.config.provider] ?? store.config.provider;
+});
+
+const storageSummary = computed(() => ({
+    groups: store.promptGroups.length,
+    images: store.totalImagesCount,
+    priorGroups: store.priorSessionGroups.length,
+}));
+
+const openCreate = () => nav.setWorkspace('create');
+</script>
+
+<template>
+    <div class="settings-workspace" data-testid="settings-workspace">
+        <nav class="settings-rail" aria-label="Settings sections" data-testid="settings-sections">
+            <button v-for="section in sections" :key="section.id" type="button" class="rail-btn"
+                :class="{ active: activeSection === section.id }"
+                :aria-current="activeSection === section.id ? 'true' : undefined"
+                :data-testid="`settings-section-${section.id}`" @click="activeSection = section.id">
+                <i :class="section.icon" aria-hidden="true"></i>
+                <span>{{ section.label }}</span>
+            </button>
+        </nav>
+
+        <div class="settings-pane">
+            <div class="settings-inner">
+                <p class="sr-only" role="status" aria-live="polite" data-testid="settings-status">{{ statusMessage }}</p>
+
+                <template v-if="activeSection === 'connections'">
+                    <header class="pane-head">
+                        <h1>Connections</h1>
+                        <p class="pane-sub">
+                            Every provider, endpoint, model sync and bridge control stays in the provider settings
+                            dialog. Keys are stored in Windows Credential Manager and are never shown here.
+                        </p>
+                    </header>
+
+                    <div class="pane-actions">
+                        <button type="button" class="act-btn primary" data-testid="settings-open-manager"
+                            @click="openProviderSettings('builtin')">
+                            <i class="pi pi-cog" aria-hidden="true"></i>
+                            Manage providers and models
+                        </button>
+                        <button type="button" class="act-btn" :disabled="checking" data-testid="settings-check-status"
+                            @click="checkCredentials">
+                            <i class="pi pi-refresh" aria-hidden="true"></i>
+                            Check saved credentials
+                        </button>
+                    </div>
+
+                    <ul class="provider-list">
+                        <li v-for="row in providerRows" :key="row.id" class="provider-row" :data-testid="`settings-provider-${row.id}`">
+                            <div class="provider-text">
+                                <span class="provider-name">{{ row.name }}</span>
+                                <span class="provider-detail">{{ row.detail }}</span>
+                                <span class="provider-status" data-testid="settings-provider-status">{{ statusFor(row) }}</span>
+                            </div>
+                            <button type="button" class="act-btn" :data-testid="row.testId"
+                                :aria-label="`Open ${row.name} settings`" @click="openProviderSettings(row.id)">
+                                Open
+                            </button>
+                        </li>
+                    </ul>
+                    <p class="pane-note">
+                        A saved credential only means a key exists on this device. Use each provider's own check in
+                        provider settings for a live connection result.
+                    </p>
+                </template>
+
+                <template v-else-if="activeSection === 'generation'">
+                    <header class="pane-head">
+                        <h1>Generation</h1>
+                        <p class="pane-sub">
+                            Generation options stay with the Create workspace so provider-specific controls sit next to
+                            the prompt. This is a read-only summary of the current configuration.
+                        </p>
+                    </header>
+                    <dl class="summary-grid">
+                        <div class="summary-item">
+                            <dt>Provider</dt>
+                            <dd>{{ providerLabel }}</dd>
+                        </div>
+                        <div class="summary-item">
+                            <dt>Art style</dt>
+                            <dd>{{ store.config.artStyle }}</dd>
+                        </div>
+                        <div class="summary-item">
+                            <dt>Size</dt>
+                            <dd class="tabular">{{ store.config.width }} x {{ store.config.height }}</dd>
+                        </div>
+                        <div class="summary-item">
+                            <dt>Images this session</dt>
+                            <dd class="tabular">{{ store.currentSessionImagesCount }}</dd>
+                        </div>
+                    </dl>
+                    <button type="button" class="act-btn primary" data-testid="settings-open-create"
+                        @click="openCreate">
+                        <i class="pi pi-bolt" aria-hidden="true"></i>
+                        Open Create
+                    </button>
+                    <p class="pane-note">
+                        Provider, model, count, seed and advanced parameters are configured in Create and in provider
+                        settings. This page does not duplicate them.
+                    </p>
+                </template>
+
+                <template v-else-if="activeSection === 'appearance'">
+                    <header class="pane-head">
+                        <h1>Appearance</h1>
+                        <p class="pane-sub">The theme applies to every workspace and is saved with your preferences.</p>
+                    </header>
+                    <div class="theme-row" role="group" aria-label="Theme preference">
+                        <button v-for="opt in themeOptions" :key="opt.value" type="button" class="act-btn theme-choice"
+                            :class="{ active: themeStore.preference === opt.value }"
+                            :aria-pressed="themeStore.preference === opt.value"
+                            :data-testid="`settings-theme-btn-${opt.value}`"
+                            @click="themeStore.setPreference(opt.value)">
+                            <i :class="opt.icon" aria-hidden="true"></i>
+                            <span>{{ opt.label }}</span>
+                        </button>
+                    </div>
+                    <p class="pane-note">
+                        System follows the Windows app theme. The same control is in the header on every workspace.
+                    </p>
+                </template>
+
+                <template v-else-if="activeSection === 'storage'">
+                    <header class="pane-head">
+                        <h1>Storage</h1>
+                        <p class="pane-sub">Images and prompt history are cached on this device only.</p>
+                    </header>
+                    <dl class="summary-grid">
+                        <div class="summary-item">
+                            <dt>Prompt groups</dt>
+                            <dd class="tabular" data-testid="settings-storage-groups">{{ storageSummary.groups }}</dd>
+                        </div>
+                        <div class="summary-item">
+                            <dt>Images cached</dt>
+                            <dd class="tabular" data-testid="settings-storage-images">{{ storageSummary.images }}</dd>
+                        </div>
+                        <div class="summary-item">
+                            <dt>Prior sessions</dt>
+                            <dd class="tabular" data-testid="settings-storage-prior">{{ storageSummary.priorGroups }}</dd>
+                        </div>
+                    </dl>
+                    <p class="pane-note">
+                        Clearing prior sessions is a confirmed action in the Create history panel. Export and metadata
+                        options live on each image in Create and Library.
+                    </p>
+                    <button type="button" class="act-btn" data-testid="settings-open-history" @click="openCreate">
+                        <i class="pi pi-history" aria-hidden="true"></i>
+                        Open Create history
+                    </button>
+                </template>
+
+                <template v-else>
+                    <header class="pane-head">
+                        <h1>Advanced</h1>
+                        <p class="pane-sub">
+                            Diagnostics and maintenance remain inside provider settings rather than a second set of
+                            controls here.
+                        </p>
+                    </header>
+                    <div class="pane-actions">
+                        <button type="button" class="act-btn" data-testid="settings-open-diagnostics"
+                            @click="openProviderSettings('colab')">
+                            <i class="pi pi-server" aria-hidden="true"></i>
+                            Bridge diagnostics and endpoints
+                        </button>
+                        <button type="button" class="act-btn" data-testid="settings-open-import"
+                            @click="openProviderSettings('freellm')">
+                            <i class="pi pi-cloud-download" aria-hidden="true"></i>
+                            Model sync and import
+                        </button>
+                    </div>
+                    <dl class="summary-grid compact">
+                        <div class="summary-item">
+                            <dt>Credential store</dt>
+                            <dd>Windows Credential Manager</dd>
+                        </div>
+                        <div class="summary-item">
+                            <dt>Provider settings</dt>
+                            <dd>{{ modelsStore.colabRepoPath ? 'Colab repo configured' : 'No Colab repo path saved' }}</dd>
+                        </div>
+                    </dl>
+                    <p class="pane-note">
+                        No app-wide advanced options are configurable here yet. Anything not listed above is managed by
+                        its provider section.
+                    </p>
+                </template>
+            </div>
+        </div>
+
+        <ModelManager v-model:visible="modelManagerVisible" :initialTab="modelManagerTab" />
+    </div>
+</template>
+
+<style scoped>
+.settings-workspace {
+    flex: 1;
+    display: flex;
+    min-width: 0;
+    min-height: 0;
+    overflow: hidden;
+    background: var(--app-bg);
+    color: var(--app-text);
+}
+
+.settings-rail {
+    width: 13.5rem;
+    flex-shrink: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.15rem;
+    min-width: 0;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 1rem 0.6rem;
+    background: var(--app-sidebar);
+    border-right: 1px solid var(--app-border);
+}
+
+.rail-btn {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    width: 100%;
+    padding: 0.45rem 0.6rem;
+    border: 1px solid transparent;
+    border-radius: 7px;
+    background: transparent;
+    color: var(--app-text-muted);
+    font-size: 0.8rem;
+    font-weight: 500;
+    text-align: left;
+    cursor: pointer;
+}
+
+.rail-btn:hover {
+    background: var(--app-hover);
+    color: var(--app-text);
+}
+
+.rail-btn.active {
+    background: var(--app-accent-soft);
+    border-color: var(--app-accent-border);
+    color: var(--app-accent);
+    font-weight: 600;
+}
+
+.settings-pane {
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+    padding: 1.25rem 1.5rem 2rem;
+}
+
+.settings-inner {
+    max-width: 46rem;
+    display: flex;
+    flex-direction: column;
+    gap: 1rem;
+    min-width: 0;
+}
+
+.pane-head h1 {
+    margin: 0;
+    font-size: 1.15rem;
+    font-weight: 650;
+    letter-spacing: -0.01em;
+}
+
+.pane-sub {
+    margin: 0.4rem 0 0;
+    font-size: 0.78rem;
+    line-height: 1.45;
+    color: var(--app-text-muted);
+    max-width: 42rem;
+}
+
+.pane-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+}
+
+.act-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    padding: 0.35rem 0.75rem;
+    font-size: 0.78rem;
+    font-weight: 500;
+    border-radius: 6px;
+    border: 1px solid var(--app-border-strong);
+    background: var(--app-card);
+    color: var(--app-text);
+    cursor: pointer;
+    transition: background-color 0.15s, border-color 0.15s;
+}
+
+.act-btn:hover:not(:disabled) {
+    background: var(--app-hover);
+}
+
+.act-btn:disabled {
+    opacity: 0.5;
+    cursor: default;
+}
+
+.act-btn.primary {
+    border-color: transparent;
+    background: var(--app-accent);
+    color: var(--app-accent-fg);
+    font-weight: 600;
+}
+
+.act-btn.primary:hover:not(:disabled) {
+    background: var(--app-accent);
+    filter: brightness(1.06);
+}
+
+.act-btn.theme-choice.active {
+    background: var(--app-accent-soft);
+    border-color: var(--app-accent-border);
+    color: var(--app-accent);
+    font-weight: 600;
+}
+
+.provider-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    border: 1px solid var(--app-border);
+    border-radius: 10px;
+    background: var(--app-card);
+    overflow: hidden;
+}
+
+.provider-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    padding: 0.7rem 0.85rem;
+    border-bottom: 1px solid var(--app-border);
+}
+
+.provider-row:last-child {
+    border-bottom: none;
+}
+
+.provider-text {
+    display: flex;
+    flex-direction: column;
+    gap: 0.1rem;
+    min-width: 0;
+}
+
+.provider-name {
+    font-size: 0.82rem;
+    font-weight: 600;
+}
+
+.provider-detail {
+    font-size: 0.72rem;
+    color: var(--app-text-muted);
+    line-height: 1.4;
+}
+
+.provider-status {
+    font-size: 0.68rem;
+    font-weight: 600;
+    color: var(--app-text-muted);
+    padding-top: 0.15rem;
+}
+
+.pane-note {
+    margin: 0;
+    font-size: 0.72rem;
+    line-height: 1.45;
+    color: var(--app-text-subtle);
+}
+
+.summary-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr));
+    gap: 0.6rem;
+    margin: 0;
+}
+
+.summary-grid.compact {
+    grid-template-columns: repeat(auto-fill, minmax(14rem, 1fr));
+}
+
+.summary-item {
+    border: 1px solid var(--app-border);
+    border-radius: 8px;
+    background: var(--app-panel);
+    padding: 0.55rem 0.7rem;
+    min-width: 0;
+}
+
+.summary-item dt {
+    font-size: 0.68rem;
+    font-weight: 600;
+    color: var(--app-text-muted);
+}
+
+.summary-item dd {
+    margin: 0.15rem 0 0;
+    font-size: 0.85rem;
+    color: var(--app-text);
+    overflow-wrap: anywhere;
+}
+
+.theme-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+}
+
+@media (max-width: 900px) {
+    .settings-workspace {
+        flex-direction: column;
+    }
+
+    .settings-rail {
+        width: 100%;
+        flex-direction: row;
+        overflow-x: auto;
+        overflow-y: hidden;
+        border-right: none;
+        border-bottom: 1px solid var(--app-border);
+        padding: 0.5rem;
+    }
+
+    .rail-btn {
+        width: auto;
+        white-space: nowrap;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .act-btn {
+        transition: none;
+    }
+}
+</style>

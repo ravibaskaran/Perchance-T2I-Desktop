@@ -6,11 +6,15 @@
 ![Rust](https://img.shields.io/badge/rust-v1.77.2+-orange.svg)
 ![Vue](https://img.shields.io/badge/vue-v3.5+-green.svg)
 
-Multi-backend desktop AI image studio for Windows, forked from [manh9011/Perchance-T2I-Desktop](https://github.com/manh9011/Perchance-T2I-Desktop). Built with **Tauri v2**, **Rust**, **Vue 3**, **TypeScript**, **Pinia**, and **PrimeVue 4**. The fork adds four interchangeable generation backends, a persistent prompt scratchpad, portable PNG prompt metadata, a dedicated Browse Images workspace, and a host-CPU optimized Windows 11 release pipeline.
+Multi-backend desktop AI image studio for Windows, forked from [manh9011/Perchance-T2I-Desktop](https://github.com/manh9011/Perchance-T2I-Desktop). Built with **Tauri v2**, **Rust**, **Vue 3**, **TypeScript**, **Pinia**, and **PrimeVue 4**. The fork adds four interchangeable generation backends, a persistent prompt scratchpad, portable PNG prompt metadata, a dedicated Browse Images workspace, and a portable Windows 11 release folder.
 
-### Proposed UI redesign
+### UI redesign (implemented)
 
-The new design is **planned, not yet implemented**: [visual design and reference renders](DESIGN.md), [proposed architecture](docs/ui-redesign-architecture.md), and [implementation and verification plan](docs/ui-redesign-plan.md). Optional FreeLLM prompt improvement is separate from, and tailored to, the selected image-generation model. The hosted text API's published contract was checked; an authenticated end-to-end test remains outstanding.
+The redesign is **implemented**: one navigation shell with four workspaces (Create, Library, Scratchpad, Settings), all kept mounted with `v-show` so drafts and in-flight UI state survive navigation. Light, dark and system themes use the existing `--app-*` tokens. Layout keeps bounded inner scrolling, a sticky Generate action dock at the `1024x720` minimum, and Library filter/inspector overlays at narrow width. See [visual design](DESIGN.md), [architecture](docs/ui-redesign-architecture.md) and [implementation plan](docs/ui-redesign-plan.md).
+
+All four image providers, provider and custom endpoint configuration, history/cache, favourites, bulk actions, loupe, reference images, styles, metadata with optional strip on export, and upscaling are preserved. The image stage keeps fit-to-container, wheel zoom, drag pan, double-click reset and its `ResizeObserver` scaling.
+
+Optional **model-aware prompt improvement** ships in Create: an **Improve prompt** button, a transient FreeLLM text-model field (default `auto`), a first-use disclosure naming the configured host, and an editable review pane showing the original text, the suggestion, the image target and the profile used. Accepting a suggestion replaces only the positive draft. It never generates an image or switches the image provider. The four PNGs in `docs/ui-redesign-reference/` are illustrative mockups, not screenshots or claims about live state.
 
 ![Main UI](https://github.com/manh9011/Perchance-T2I-Desktop/blob/master/assets/main_ui.PNG?raw=true)
 
@@ -76,7 +80,7 @@ Styles, custom styles, prompt history, favorites, and translation behave as befo
 - [Node.js](https://nodejs.org/) 18+
 - [Rust](https://www.rust-lang.org/tools/install) stable, `1.77.2` or newer
 - [WebView2](https://developer.microsoft.com/en-us/microsoft-edge/webview2/) (Windows)
-- Windows 11 to reproduce the host-optimized build below
+- Windows 11 to reproduce the portable release below
 
 ### Install and run
 
@@ -89,41 +93,57 @@ npm run tauri dev    # desktop app (Rust + Vite)
 ### Tests and type checks
 
 ```bash
-npm test                                     # Vitest: 11 spec files, 85 tests
+npm test                                     # Vitest: 18 spec files, 185 tests
+npx vue-tsc --noEmit                         # project type check
 npx vue-tsc --noEmit -p tsconfig.app.json    # frontend type check
 ```
 
-## 📦 Production Build (Windows 11)
+The authoritative final counts and gate results are recorded in the release verification section of [docs/ui-redesign-plan.md](docs/ui-redesign-plan.md).
 
-The release is built in two passes: portable `x86-64-v3` installers first, then a host-native standalone executable. Run both from the repository root, in this order.
+## 📦 Portable Windows Release
 
-### Step 1: distributable MSI & NSIS installers (`x86-64-v3`)
+The release is a **portable folder**, not an installer. No MSI or NSIS setup package is produced. Existing `dist/` and `release-portable/` artifacts are retained, not disposable: do not delete or overwrite them without explicit approval.
+
+### Build the executable
+
+Run from the repository root, after `npm run build` has produced `dist/` (the embedded frontend is read from `../dist`):
 
 ```powershell
 $env:RUSTFLAGS = "-C target-cpu=x86-64-v3"
-npm run tauri build
-Remove-Item Env:RUSTFLAGS -ErrorAction SilentlyContinue
-```
-
-`x86-64-v3` enables AVX2, BMI1/BMI2, FMA, and LZCNT, so the installers run on all modern Windows 11 x86_64 CPUs (Intel Haswell 4th gen and newer, AMD Zen 1 through Zen 5), not only this host:
-
-- `src-tauri\target\release\bundle\msi\perchance-t2i_2.0.2_x64_en-US.msi`
-- `src-tauri\target\release\bundle\nsis\perchance-t2i_2.0.2_x64-setup.exe`
-- `src-tauri\target\release\perchance-t2i.exe` (still `x86-64-v3` at this point)
-
-### Step 2: host-specific standalone executable (`native` / `znver5`)
-
-Immediately after step 1, rebuild only the unbundled executable for this machine:
-
-```powershell
-$env:RUSTFLAGS = "-C target-cpu=native"
+$env:CARGO_TARGET_DIR = "$env:TEMP\perchance-portable-target"
 cargo build --release --features custom-protocol --manifest-path src-tauri/Cargo.toml
-Remove-Item Env:RUSTFLAGS -ErrorAction SilentlyContinue
+Remove-Item Env:RUSTFLAGS, Env:CARGO_TARGET_DIR -ErrorAction SilentlyContinue
 ```
 
-`--features custom-protocol` is mandatory because `tauri build` enables `tauri/custom-protocol` automatically, whereas a bare `cargo build --release` without it omits the embedded `../dist` frontend bundle and falls back to `devUrl` (`http://localhost:1420`), so `dist/` must stay in place until step 2 finishes.
+Use a separate `CARGO_TARGET_DIR` so an existing `src-tauri\target\release\perchance-t2i.exe` is never overwritten.
 
-On this host (AMD Ryzen AI 7 350 with Radeon 860M) that targets `znver5` with AVX-512. It overwrites `src-tauri\target\release\perchance-t2i.exe` only; the MSI and NSIS files from step 1 remain the portable `x86-64-v3` build. Do not run `npm run tauri build` after step 2, or the installers will be rebuilt for the host CPU.
+`x86-64-v3` enables AVX2, BMI1/BMI2, FMA and LZCNT. It runs on Windows 11 x86_64 machines from roughly Intel Haswell (4th gen) and AMD Zen 1 onward, which is the documented compatible baseline for a transferable folder. Do **not** use `target-cpu=native`: it encodes this host's CPU (AMD Ryzen AI 7 350, `znver5` with AVX-512) and can fault on any other machine. `--features custom-protocol` is mandatory, because a bare `cargo build --release` omits the embedded `../dist` bundle and falls back to `devUrl` (`http://localhost:1420`).
+
+Output: `$env:CARGO_TARGET_DIR\release\perchance-t2i.exe`. Copy that file into the new portable folder.
+
+### Assemble the folder
+
+Assemble a new, clearly named folder such as `release-portable-v2\`, or a sibling of it, without overwriting an existing release. Carry these items from the current `release-portable\` folder (the reference layout) and from the fresh build:
+
+- `perchance-t2i.exe`
+- `realesrgan\` (the upscaler executable, `models\` weights and its bundled runtime DLLs)
+- `colabimageapi\` (bridge source, requirements and setup helpers such as `setup_venv.bat`)
+- `portable-launcher.ps1`
+- the portable `README.md`
+- optionally the whole folder as a ZIP (the 2026-12-03 release was folder-only, no ZIP)
+
+Excluded (never package these): credentials or tokens, user data such as `localStorage` and the image history cache, generated images, downloaded model caches, virtual environments, `.env` files and machine-specific OAuth state.
+
+### Prerequisites the folder checks or documents
+
+- Microsoft Edge WebView2 Runtime. A Windows prerequisite, not bundled.
+- Python 3.12 or later, only for the optional Colab bridge.
+- Bridge setup run on the target machine through `colabimageapi\setup_venv.bat`, never a copied `.venv`.
+- Google sign-in through the Colab CLI's normal OAuth flow when prompted.
+
+### Test the folder
+
+Copy the folder to a separate path that **contains spaces** (for example `D:\My Apps\perchance-portable`) and launch `portable-launcher.ps1`. No clean-machine or second-PC run has been performed, so cross-machine operation is unverified. See the `README.md` shipped inside the assembled folder for its own notes.
 
 ### Release profile
 
@@ -137,6 +157,36 @@ codegen-units = 1
 panic = "abort"       # no catch_unwind recovery path in the app
 strip = "symbols"     # MSVC debug info otherwise bloats the exe
 ```
+
+## ✅ Tested scope and outstanding limitations
+
+| Claim | Evidence status |
+| --- | --- |
+| Automated gates: `npx vue-tsc --noEmit`, `npx vue-tsc --noEmit -p tsconfig.app.json`, `npm test`, `npm run build`, `cargo test --manifest-path src-tauri/Cargo.toml` | Passed on this machine: 18 Vitest spec files / 185 tests and 44 Rust tests, all five gates exit 0. |
+| Live FreeLLM text: `GET /v1/models` HTTP 200 (1254 entries, `auto` present) and `POST /v1/chat/completions` HTTP 200 (text model `Qwen3.8-Flash-Next`, one choice, non-empty content, `usage` present) | Verified **once**, with the already configured Credential Manager key. No key or body was logged. |
+| Exact `stream:false` + `max_tokens:512` request payload | Covered by Rust mock-server tests. The exact runtime combination was **not** re-verified with a second live call. |
+| Native WebView2 geometry and themes | Checked over CDP on the real `tauri.localhost` page at 1280x860 and a 1024x720 window: zero document overflow, Generate visible and unclipped, all four workspaces mounted, light/dark/system switching and computed WCAG contrast >=5.19:1 light and >=6.24:1 dark. Not a DPI, screen-reader or live-provider test. |
+
+Natively checked, with limits: real WebView2 geometry at 1280x860 and 1024x720 (zero document overflow, Generate visible and unclipped), all four workspaces mounted, light/dark/system switching and computed WCAG contrast. This is not a DPI, screen-reader or live-provider test. The full record is in the release verification section of [docs/ui-redesign-plan.md](docs/ui-redesign-plan.md).
+
+Not verified and not claimed:
+
+- Real Windows DPI scaling, high scaling factors and enlarged system text.
+- Live image generation on each of the four providers.
+- Real-ESRGAN GPU upscaling, on this or any other machine.
+- Portable operation on a different computer (no clean-machine test).
+- Real screen-reader behaviour. ARIA roles, labels and focus order are asserted in tests, which is not a screen-reader run.
+- HTTP-level cancellation of an in-flight improvement request. Late responses are ignored and the UI invalidates them, but the request is not aborted mid-flight.
+- A second live check of the exact `stream:false` + `max_tokens:512` payload.
+
+## 🔐 Known security issues
+
+Reported to the user, who chose to leave the legacy credential behaviour unchanged for this task. Listed for transparency; nothing here is a recommendation to change it now.
+
+- **Credential fallback order and writes.** `src-tauri/src/secrets.rs` resolves a token from Windows Credential Manager, then a legacy plaintext JSON fallback file, then environment variables (`resolve_token`, lines 104 to 130). `set_token()` (lines 148 to 172) actively writes that plaintext file when the keyring write fails, so it is a live write path, not only a legacy read path. This conflicts with the Credential Manager-only rule stated elsewhere in this repository.
+- **Filesystem capability.** `src-tauri/capabilities/default.json` grants `fs:write-all`.
+- **WebView CSP.** `src-tauri/tauri.conf.json` sets `"csp": null`, so no Content-Security-Policy is applied.
+- **Arbitrary custom host.** The `custom_http_request` command accepts arbitrary hosts, which is what makes user-supplied endpoints work.
 
 ## 📸 Screenshots (upstream)
 

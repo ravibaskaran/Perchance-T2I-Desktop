@@ -1,0 +1,133 @@
+/** Registry schema version. Each profile carries its own content version. */
+export const PROMPT_PROFILES_VERSION = 1;
+
+export type PromptProfileKind = 'exact' | 'family' | 'generic';
+
+export interface PromptProfile {
+    id: string;
+    kind: PromptProfileKind;
+    /** Profile content version. Bump only the profile whose guidance or evidence changes. */
+    version: number;
+    label: string;
+    guidance: string;
+    source: string;
+    /** ISO date the profile facts were last checked against this repository. */
+    capturedAt: string;
+    evidence: readonly string[];
+}
+
+/** Stable keys shared with imageTarget.ts; never rename without bumping the version. */
+export const PROFILE_KEYS = {
+    generic: 'generic-model-unverified',
+    colabPepper0: 'proxy:colab-pepper0',
+    proxyWorker: 'proxy:worker',
+    pollinationsImage: 'pollinations:image-adapter',
+    freeLlmImage: 'freellm:image-adapter',
+    mossImage: 'moss:moss-image-sft',
+} as const;
+
+const GENERIC_PROFILE: PromptProfile = {
+    id: PROFILE_KEYS.generic,
+    kind: 'generic',
+    version: 1,
+    label: 'Generic model-unverified profile',
+    guidance:
+        'Model-specific behaviour is unverified for this target. Rewrite the draft as plain, readable descriptive prose that preserves the subject, intent, constraints, quoted text and language. Do not add weighting syntax, trigger words, negative prompts, quality tags or any other special syntax.',
+    source: 'Application source and documentation audit',
+    capturedAt: '2026-12-03',
+    evidence: [
+        'docs/ui-redesign-architecture.md: Image-model-aware improvement item 3 (unknown, auto, custom and opaque targets use a labelled generic fallback)',
+    ],
+};
+
+const PROFILES: readonly PromptProfile[] = [
+    {
+        id: PROFILE_KEYS.colabPepper0,
+        kind: 'exact',
+        version: 1,
+        label: 'Colab Diffusers bridge: JANKU v5 + Pepper0',
+        guidance:
+            'This target is the local Diffusers bridge. The bridge forwards a separate negative prompt field and, with auto trigger on, prepends "pepper0, " itself when the phrase is missing, so do not add that trigger word. This request supplies only the positive draft, so keep the rewrite positive. No emphasis or weight syntax is documented for this path. Describe subject, composition, lighting and rendering style in one readable passage.',
+        source: 'Application source audit',
+        capturedAt: '2026-12-03',
+        evidence: [
+            'colabimageapi/pepper0_colab_api.py: generate() forwards positive_prompt and negative_prompt to the Diffusers pipeline and prepends pepper0 when auto_trigger is on',
+            'src/stores/modelsStore.ts: MODEL_PRESETS colab-pepper0-janku sends positive_prompt, negative_prompt, lora_strength and auto_trigger',
+        ],
+    },
+    {
+        id: PROFILE_KEYS.proxyWorker,
+        kind: 'family',
+        version: 1,
+        label: 'Community proxy worker (adapter-verified)',
+        guidance:
+            'This target is the bundled community proxy worker. The app sends one positive prompt string plus a separate negative parameter, and the worker internals are outside this repository, so model-specific syntax is unverified. Write one plain descriptive prompt that keeps the draft subject and constraints, and do not add weight syntax, trigger tokens or quality tags.',
+        source: 'Application source audit',
+        capturedAt: '2026-12-03',
+        evidence: [
+            'src/utils/textToImageApi.ts: generateWithBuiltInModel appends prompt and negative_prompt to the worker URL',
+            'src/constants/models.ts: built-in proxy model notes (flux via Cloudflare Workers AI, zimage via Pollinations)',
+        ],
+    },
+    {
+        id: PROFILE_KEYS.pollinationsImage,
+        kind: 'family',
+        version: 1,
+        label: 'Pollinations image API (adapter-verified)',
+        guidance:
+            'This target is the Pollinations image API. The adapter sends the positive prompt and, separately, a negative prompt query parameter when one is set, but this request supplies only the positive draft. No weight or emphasis syntax is documented by this app. Write one plain descriptive prompt that keeps the draft subject, composition and style cues without inventing syntax.',
+        source: 'Application source audit',
+        capturedAt: '2026-12-03',
+        evidence: [
+            'src-tauri/src/pollinations.rs: generation URL includes prompt and an optional negative_prompt query parameter',
+            'src/stores/pollinationsStore.ts: effectiveModelId is customModelId or the selected model id',
+        ],
+    },
+    {
+        id: PROFILE_KEYS.freeLlmImage,
+        kind: 'family',
+        version: 1,
+        label: 'FreeLLMAPI image endpoint (adapter-verified)',
+        guidance:
+            'This target is the FreeLLMAPI image endpoint. The adapter sends one positive prompt string with size and count only, and no negative prompt, trigger words or weight syntax reach the image model from this app. Write one plain, self-contained descriptive prompt that preserves the draft subject, intent and constraints. Do not mention generation mechanics.',
+        source: 'Application source audit',
+        capturedAt: '2026-12-03',
+        evidence: [
+            'src-tauri/src/freellm.rs: image payload holds prompt, n, size, response_format and optional model only',
+            'src/stores/generatorStore.ts: generateFreeLlm passes resolved.prompt only, with no negative prompt',
+        ],
+    },
+    {
+        id: PROFILE_KEYS.mossImage,
+        kind: 'family',
+        version: 1,
+        label: 'MOSS-Image-SFT Hugging Face Space',
+        guidance:
+            'This target is the MOSS-Image-SFT Hugging Face Space through the app fixed 9-argument call, which forwards positive and negative prompts, width and height, steps and guidance. This request supplies only the positive draft. No weight syntax or trigger keywords are documented for this Space. Write one readable descriptive prompt that preserves the subject, composition and style of the draft.',
+        source: 'Application source audit',
+        capturedAt: '2026-12-03',
+        evidence: [
+            'src-tauri/src/moss.rs: the MOSS Gradio payload data array is prompt, negative, mode, width, height, steps, guidance, seed and batch',
+            'src/stores/mossStore.ts: the moss_9arg profile sends prompt, negative, mode, width, height, steps, guidance and batch through moss_generate',
+            'src/utils/mossLogic.ts: MOSS_MODEL_ID, MOSS_CANONICAL_MODEL and MOSS_DEFAULT_BASE_URL constants',
+        ],
+    },
+];
+
+const PROFILE_BY_KEY: Readonly<Record<string, PromptProfile>> = Object.freeze(
+    Object.fromEntries(PROFILES.map((profile) => [profile.id, profile])),
+);
+
+export function genericPromptProfile(): PromptProfile {
+    return GENERIC_PROFILE;
+}
+
+/** Generic wins whenever the target is unverified, whatever key it carries. */
+export function resolvePromptProfile(target: {
+    profileKey: string;
+    kind: PromptProfileKind;
+    isVerified: boolean;
+}): PromptProfile {
+    if (target.kind === 'generic' || !target.isVerified) return GENERIC_PROFILE;
+    return PROFILE_BY_KEY[target.profileKey] ?? GENERIC_PROFILE;
+}

@@ -17,10 +17,13 @@ const emit = defineEmits<{
 
 const sortBy = ref<'date' | 'alpha' | 'likes'>('date');
 const sortOptions = [
-    { icon: 'pi pi-calendar', value: 'date' },
-    { icon: 'pi pi-sort-alpha-down', value: 'alpha' },
-    { icon: 'pi pi-heart-fill', value: 'likes', color: 'var(--p-red-500)' }
+    { icon: 'pi pi-calendar', value: 'date', label: 'Newest first' },
+    { icon: 'pi pi-sort-alpha-down', value: 'alpha', label: 'Sort alphabetically' },
+    { icon: 'pi pi-heart-fill', value: 'likes', label: 'Most liked', color: 'var(--app-danger)' }
 ];
+
+const sortLabel = (value: 'date' | 'alpha' | 'likes') =>
+    sortOptions.find((option) => option.value === value)?.label ?? value;
 
 const searchQuery = ref('');
 const isSearchVisible = ref(false);
@@ -113,16 +116,18 @@ const truncatePrompt = (text: string, maxLen: number = 50): string => {
                     <span class="title">Prompts</span>
                     <div class="filter-btn-container">
                         <Button icon="pi pi-search" size="small" severity="secondary" text @click="showSearch"
-                            class="filter-toggle-btn" v-tooltip.top="'Search prompts'" />
-                        <div v-if="searchQuery" class="clear-badge" @click="clearSearch" v-tooltip.top="'Clear search'">
-                            <i class="pi pi-times" style="font-size: 0.4rem;"></i>
-                        </div>
+                            class="filter-toggle-btn" v-tooltip.top="'Search prompts'" aria-label="Search prompts" />
+                        <button v-if="searchQuery" type="button" class="clear-badge" @click="clearSearch"
+                            v-tooltip.top="'Clear search'" aria-label="Clear prompt search">
+                            <i class="pi pi-times" style="font-size: 0.4rem;" aria-hidden="true"></i>
+                        </button>
                     </div>
                 </div>
                 <SelectButton v-model="sortBy" :options="sortOptions" optionLabel="value" optionValue="value"
-                    :allowEmpty="false" size="small" class="order-select">
+                    :allowEmpty="false" size="small" class="order-select" aria-label="Sort prompts">
                     <template #option="slotProps">
-                        <i :class="slotProps.option.icon" :style="{ color: slotProps.option.color }"></i>
+                        <i :class="slotProps.option.icon" :style="{ color: slotProps.option.color }" aria-hidden="true"></i>
+                        <span class="sr-only">{{ sortLabel(slotProps.option.value) }}</span>
                     </template>
                 </SelectButton>
             </template>
@@ -136,7 +141,10 @@ const truncatePrompt = (text: string, maxLen: number = 50): string => {
 
         <div class="prompt-list-content">
             <div v-for="group in groups" :key="group.id" class="prompt-item"
-                :class="{ selected: store.selectedGroup?.id === group.id }" @click="selectGroup(group)">
+                :class="{ selected: store.selectedGroup?.id === group.id }">
+                <button type="button" class="prompt-open" @click="selectGroup(group)"
+                    :aria-current="store.selectedGroup?.id === group.id ? 'true' : undefined"
+                    :aria-label="`Open prompt group: ${truncatePrompt(group.config.prompt)}`">
                 <div class="prompt-thumb">
                     <img v-if="getThumbnail(group)" :src="getThumbnail(group)" alt="thumbnail" />
                     <div v-else class="thumb-placeholder">
@@ -170,8 +178,10 @@ const truncatePrompt = (text: string, maxLen: number = 50): string => {
                         </div>
                     </div>
                 </div>
+                </button>
                 <Button icon="pi pi-trash" size="small" severity="danger" text class="delete-btn"
-                    @click="deleteGroup(group, $event)" v-tooltip.left="'Delete all'" />
+                    @click="deleteGroup(group, $event)" v-tooltip.left="'Delete all'"
+                    :aria-label="`Delete prompt group: ${truncatePrompt(group.config.prompt)}`" />
             </div>
 
             <div v-if="groups.length === 0" class="empty-state">
@@ -224,9 +234,9 @@ const truncatePrompt = (text: string, maxLen: number = 50): string => {
     right: -1px;
     width: 12px;
     height: 12px;
-    background: #ef4444;
-    /* red-500 */
-    color: white;
+    padding: 0;
+    background: var(--app-danger);
+    color: var(--app-overlay-text);
     border-radius: 50%;
     display: flex;
     align-items: center;
@@ -234,14 +244,8 @@ const truncatePrompt = (text: string, maxLen: number = 50): string => {
     font-size: 6px;
     /* Smaller x */
     cursor: pointer;
-    border: 1px solid var(--p-surface-900);
+    border: 1px solid var(--app-sidebar);
     z-index: 2;
-    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
-    transition: all 0.1s;
-}
-
-.clear-badge:hover {
-    background: #dc2626;
 }
 
 .search-wrapper {
@@ -290,8 +294,22 @@ const truncatePrompt = (text: string, maxLen: number = 50): string => {
     gap: 0.5rem;
     padding: 0.5rem;
     border-radius: 0.5rem;
-    cursor: pointer;
     transition: background-color 0.15s;
+}
+
+.prompt-open {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex: 1;
+    min-width: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
 }
 
 .prompt-item:hover {
@@ -395,16 +413,15 @@ const truncatePrompt = (text: string, maxLen: number = 50): string => {
     display: inline-flex;
     align-items: center;
     gap: 0.15rem;
-    color: var(--p-red-400);
+    color: var(--app-danger);
 }
 
 .model-name {
-    color: var(--p-primary-color);
+    color: var(--app-accent);
     font-weight: 700;
     font-size: 0.65rem;
     text-transform: uppercase;
     letter-spacing: 0.02rem;
-    opacity: 0.8;
 }
 
 .flag-icon-mini {

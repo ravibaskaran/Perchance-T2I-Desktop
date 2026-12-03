@@ -243,6 +243,27 @@ fn resolve_colab_repo_dir_from_candidates(
     None
 }
 
+fn missing_colab_repo_message(py_script: &str, configured: Option<&str>) -> String {
+    match configured.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(path) => format!(
+            "The selected ColabImageAPI folder '{}' is missing or does not contain '{}'. Please select the folder that contains the bridge script, or restore the app's ColabImageAPI folder.",
+            path, py_script
+        ),
+        None => format!(
+            "Could not find the ColabImageAPI folder containing '{}'. Place the ColabImageAPI folder beside the app, or select its location in the app settings.",
+            py_script
+        ),
+    }
+}
+
+fn missing_colab_python_message(python_exe: &Path, setup_script: &Path) -> String {
+    format!(
+        "The local Python environment is missing: '{}'. Run '{}' to set up Python 3.12+ and the bridge packages. This first-time setup needs internet access. The app does not require system-wide Python.",
+        python_exe.display(),
+        setup_script.display()
+    )
+}
+
 pub fn resolve_colab_repo_dir(app: &AppHandle, configured: Option<&str>) -> Option<PathBuf> {
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Ok(cwd) = std::env::current_dir() {
@@ -486,24 +507,14 @@ pub async fn colab_start_server(
         });
     }
 
-    let dir = resolve_colab_repo_dir(&app, repo_path.as_deref()).ok_or_else(|| {
-        match repo_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            Some(raw) => format!(
-                "ColabImageAPI folder containing '{}' not found at '{}' or standard locations.",
-                py_script, raw
-            ),
-            None => format!(
-                "ColabImageAPI folder containing '{}' not found in standard locations.",
-                py_script
-            ),
-        }
-    })?;
+    let dir = resolve_colab_repo_dir(&app, repo_path.as_deref())
+        .ok_or_else(|| missing_colab_repo_message(py_script, repo_path.as_deref()))?;
     let script_path = dir.join(py_script);
     if !script_path.is_file() {
         return Err(format!(
-            "Python script '{}' not found in '{}'.",
+            "The selected ColabImageAPI folder '{}' is missing the required bridge script '{}'. Restore the script or select the correct folder.",
+            dir.display(),
             py_script,
-            dir.display()
         ));
     }
 
@@ -513,9 +524,9 @@ pub async fn colab_start_server(
     let python_exe = dir.join(".venv").join("bin").join("python");
 
     if !python_exe.is_file() {
-        return Err(format!(
-            "Virtual environment not found at '{}'. Run setup_venv.bat once first.",
-            python_exe.display()
+        return Err(missing_colab_python_message(
+            &python_exe,
+            &dir.join("setup_venv.bat"),
         ));
     }
 
@@ -546,7 +557,11 @@ pub async fn colab_start_server(
         .spawn()
         .map_err(|e| {
             delete_temp_log(&temp_holder, &state.log_paths, port);
-            format!("Failed to start background Colab process: {e}")
+            format!(
+                "Could not start the local Python bridge with '{}': {e}. Re-run '{}' from the ColabImageAPI folder to repair its environment.",
+                python_exe.display(),
+                dir.join("setup_venv.bat").display()
+            )
         })?;
 
     let pid = child.id();
@@ -665,6 +680,25 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn prerequisite_errors_explain_repair_steps() {
+        let selected = missing_colab_repo_message("pepper0_colab_api.py", Some("D:\\Portable\\ColabImageAPI"));
+        assert!(selected.contains("D:\\Portable\\ColabImageAPI"));
+        assert!(selected.contains("pepper0_colab_api.py"));
+        assert!(selected.contains("select the folder that contains the bridge script"));
+
+        let default = missing_colab_repo_message("pepper0_colab_api.py", None);
+        assert!(default.contains("beside the app"));
+
+        let python = missing_colab_python_message(
+            Path::new("D:\\Portable\\ColabImageAPI\\.venv\\Scripts\\python.exe"),
+            Path::new("D:\\Portable\\ColabImageAPI\\setup_venv.bat"),
+        );
+        assert!(python.contains("Python 3.12+"));
+        assert!(python.contains("internet access"));
+        assert!(python.contains("does not require system-wide Python"));
     }
 
     #[test]

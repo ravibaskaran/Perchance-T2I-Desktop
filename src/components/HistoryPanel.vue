@@ -18,10 +18,13 @@ const isExpanded = ref(false);
 // Sort state
 const sortBy = ref<'date' | 'seed' | 'likes'>('date');
 const sortOptions = [
-    { icon: 'pi pi-calendar', value: 'date' },
-    { icon: 'pi pi-hashtag', value: 'seed' },
-    { icon: 'pi pi-heart-fill', value: 'likes', color: 'var(--p-red-500)' }
+    { icon: 'pi pi-calendar', value: 'date', label: 'Newest first' },
+    { icon: 'pi pi-hashtag', value: 'seed', label: 'Sort by seed' },
+    { icon: 'pi pi-heart-fill', value: 'likes', label: 'Most liked', color: 'var(--app-danger)' }
 ];
+
+const sortLabel = (value: 'date' | 'seed' | 'likes') =>
+    sortOptions.find((option) => option.value === value)?.label ?? value;
 
 // Multi-select state
 const selectedIds = ref<Set<string>>(new Set());
@@ -178,11 +181,11 @@ const handleUnlike = (event: MouseEvent, id: string) => {
             <div class="header-info">
                 <Button :icon="isExpanded ? 'pi pi-chevron-down' : 'pi pi-chevron-up'" size="small" severity="secondary"
                     text @click="isExpanded = !isExpanded" v-tooltip="isExpanded ? 'Collapse' : 'Expand'"
-                    class="expand-toggle" />
-                <span class="title">Seeds</span>
-                <span class="count" v-if="images.length > 0"
-                    style="display: flex; align-items: center; gap: 0.2rem; color: var(--p-surface-400);">
-                    <i class="pi pi-image" style="font-size: 0.7rem;"></i>
+                    class="expand-toggle" :aria-label="isExpanded ? 'Collapse previous outputs' : 'Expand previous outputs'"
+                    :aria-expanded="isExpanded" />
+                <span class="title">Previous outputs</span>
+                <span class="count" v-if="images.length > 0">
+                    <i class="pi pi-image" style="font-size: 0.7rem;" aria-hidden="true"></i>
                     {{ images.length }}
                 </span>
             </div>
@@ -190,14 +193,15 @@ const handleUnlike = (event: MouseEvent, id: string) => {
                 <div class="actions-group" v-if="selectedIds.size > 0">
                     <span class="hint">{{ selectedIds.size }} selected</span>
                     <Button icon="pi pi-times" size="small" severity="secondary" text @click="clearSelection"
-                        v-tooltip="'Clear'" class="header-btn" />
+                        v-tooltip="'Clear'" class="header-btn" aria-label="Clear selection" />
                     <Button icon="pi pi-trash" size="small" severity="danger" @click="handleDeleteSelected"
-                        v-tooltip="'Delete'" class="header-btn" />
+                        v-tooltip="'Delete'" class="header-btn" aria-label="Delete selected images" />
                 </div>
                 <SelectButton v-model="sortBy" :options="sortOptions" optionLabel="value" optionValue="value"
-                    :allowEmpty="false" size="small" class="sort-btn">
+                    :allowEmpty="false" size="small" class="sort-btn" aria-label="Sort previous outputs">
                     <template #option="slotProps">
-                        <i :class="slotProps.option.icon" :style="{ color: slotProps.option.color }"></i>
+                        <i :class="slotProps.option.icon" :style="{ color: slotProps.option.color }" aria-hidden="true"></i>
+                        <span class="sr-only">{{ sortLabel(slotProps.option.value) }}</span>
                     </template>
                 </SelectButton>
             </div>
@@ -215,56 +219,60 @@ const handleUnlike = (event: MouseEvent, id: string) => {
 
                 <template v-else-if="img.status === 'failed'">
                     <div class="failed-item">
-                        <i class="pi pi-exclamation-triangle"></i>
+                        <i class="pi pi-exclamation-triangle" aria-hidden="true"></i>
                     </div>
                     <!-- Synchronized Selection Mark -->
-                    <div class="checkbox-wrapper" :class="{ 'is-selected': isSelected(img.id) }"
+                    <button type="button" class="checkbox-wrapper" :class="{ 'is-selected': isSelected(img.id) }"
+                        :aria-pressed="isSelected(img.id)" aria-label="Select image"
                         @click="toggleSelect(img.id, $event)">
-                        <i v-if="isSelected(img.id)" class="pi pi-check selection-tick"></i>
-                    </div>
-                    <button @click="handleDeleteSingle($event, img.id)" class="delete-btn" style="opacity: 1;">
-                        <i class="pi pi-times" style="font-size: 0.75rem;"></i>
+                        <i v-if="isSelected(img.id)" class="pi pi-check selection-tick" aria-hidden="true"></i>
+                    </button>
+                    <button type="button" @click="handleDeleteSingle($event, img.id)" class="delete-btn"
+                        aria-label="Delete image" style="opacity: 1;">
+                        <i class="pi pi-times" style="font-size: 0.75rem;" aria-hidden="true"></i>
                     </button>
                 </template>
 
                 <template v-else>
-                    <img :src="img.path" />
+                    <img :src="img.path" :alt="`Seed ${img.seed}`" />
                     <!-- Synchronized Selection Mark -->
-                    <div class="checkbox-wrapper" :class="{ 'is-selected': isSelected(img.id) }"
+                    <button type="button" class="checkbox-wrapper" :class="{ 'is-selected': isSelected(img.id) }"
+                        :aria-pressed="isSelected(img.id)" aria-label="Select image"
                         @click="toggleSelect(img.id, $event)">
-                        <i v-if="isSelected(img.id)" class="pi pi-check selection-tick"></i>
-                    </div>
+                        <i v-if="isSelected(img.id)" class="pi pi-check selection-tick" aria-hidden="true"></i>
+                    </button>
                     <!-- Seed in center on hover -->
                     <div class="seed-overlay">{{ String(img.seed) }}</div>
                     <!-- Delete top-right -->
-                    <button @click="handleDeleteSingle($event, img.id)" class="delete-btn">
-                        <i class="pi pi-times" style="font-size: 0.75rem;"></i>
+                    <button type="button" @click="handleDeleteSingle($event, img.id)" class="delete-btn"
+                        aria-label="Delete image">
+                        <i class="pi pi-times" style="font-size: 0.75rem;" aria-hidden="true"></i>
                     </button>
                     <!-- Likes badge (always visible if > 0) -->
                     <div v-if="img.likes > 0" class="likes-badge">
-                        <i class="pi pi-heart-fill"></i>
+                        <i class="pi pi-heart-fill" aria-hidden="true"></i>
                         <span>{{ img.likes }}</span>
                     </div>
                     <!-- Heart bottom-left -->
-                    <button class="heart-btn" @click="handleLike($event, img.id)">
-                        <i class="pi pi-heart-fill" style="font-size: 0.7rem;"></i>
+                    <button type="button" class="heart-btn" aria-label="Love image" @click="handleLike($event, img.id)">
+                        <i class="pi pi-heart-fill" style="font-size: 0.7rem;" aria-hidden="true"></i>
                     </button>
                     <!-- Triple-click to reset -->
-                    <button class="unheart-btn" @click="handleUnlike($event, img.id)"
-                        v-tooltip.left="'Click 3x to reset'">
-                        <i class="pi pi-heart-fill" style="font-size: 0.7rem;"></i>
+                    <button type="button" class="unheart-btn" aria-label="Remove like (click three times to reset)"
+                        @click="handleUnlike($event, img.id)" v-tooltip.left="'Click 3x to reset'">
+                        <i class="pi pi-heart-fill" style="font-size: 0.7rem;" aria-hidden="true"></i>
                     </button>
                 </template>
             </div>
         </div>
 
-        <div v-if="!store.selectedGroup" class="empty-state">
-            <i class="pi pi-arrow-left"></i>
+        <div v-if="!store.selectedGroup" class="empty-state" role="status">
+            <i class="pi pi-arrow-left" aria-hidden="true"></i>
             <span>Select a prompt</span>
         </div>
 
-        <div v-else-if="images.length === 0" class="empty-state">
-            <i class="pi pi-images"></i>
+        <div v-else-if="images.length === 0" class="empty-state" role="status">
+            <i class="pi pi-images" aria-hidden="true"></i>
             <span>No images</span>
         </div>
 
@@ -360,7 +368,7 @@ const handleUnlike = (event: MouseEvent, id: string) => {
 
 .hint {
     font-size: 0.7rem;
-    color: var(--p-primary-color);
+    color: var(--app-accent);
     font-weight: 600;
 }
 
@@ -394,7 +402,7 @@ const handleUnlike = (event: MouseEvent, id: string) => {
 }
 
 .history-item.selected {
-    box-shadow: 0 0 0 2px var(--p-primary-color);
+    box-shadow: 0 0 0 2px var(--app-selected-border);
 }
 
 .history-item img {
@@ -405,7 +413,7 @@ const handleUnlike = (event: MouseEvent, id: string) => {
 
 .check-icon {
     font-size: 1.2rem;
-    color: var(--p-primary-color);
+    color: var(--app-accent);
 }
 
 .seed-overlay {
@@ -415,8 +423,8 @@ const handleUnlike = (event: MouseEvent, id: string) => {
     transform: translate(-50%, -50%);
     padding: 0.2rem 0.4rem;
     border-radius: 0.25rem;
-    background: rgba(0, 0, 0, 0.7);
-    color: white;
+    background: var(--app-overlay-bg);
+    color: var(--app-overlay-text);
     font-size: 0.6rem;
     opacity: 0;
     transition: opacity 0.15s;
@@ -437,13 +445,14 @@ const handleUnlike = (event: MouseEvent, id: string) => {
     gap: 0.1rem;
     padding: 0.1rem 0.25rem;
     border-radius: 0.25rem;
-    background: rgba(0, 0, 0, 0.7);
-    color: var(--p-red-400);
+    background: var(--app-overlay-bg);
+    color: var(--app-overlay-text);
     font-size: 0.55rem;
 }
 
 .likes-badge i {
     font-size: 0.5rem;
+    color: var(--app-danger);
 }
 
 .skeleton-item {
@@ -468,10 +477,9 @@ const handleUnlike = (event: MouseEvent, id: string) => {
     position: fixed;
     pointer-events: none;
     z-index: 10000;
-    color: #ff3e3e;
-    /* Brighter Red */
+    color: var(--app-danger);
     font-size: 1.5rem;
-    filter: drop-shadow(0 0 5px rgba(255, 62, 62, 0.6));
+    filter: drop-shadow(0 0 5px color-mix(in srgb, var(--app-danger), transparent 40%));
     animation: floatUp var(--duration) ease-out forwards;
 }
 
@@ -508,9 +516,9 @@ const handleUnlike = (event: MouseEvent, id: string) => {
     left: 0.25rem;
     width: 1.15rem;
     height: 1.15rem;
-    background: rgba(0, 0, 0, 0.6);
-    backdrop-filter: blur(4px);
-    border: 2px solid rgba(255, 255, 255, 0.4);
+    padding: 0;
+    background: var(--app-overlay-bg);
+    border: 2px solid color-mix(in srgb, var(--app-overlay-text), transparent 60%);
     border-radius: 4px;
     opacity: 0;
     transition: opacity 0.15s, border-color 0.15s;
@@ -518,21 +526,20 @@ const handleUnlike = (event: MouseEvent, id: string) => {
     display: flex;
     align-items: center;
     justify-content: center;
-    box-shadow: 0 2px 4px rgba(0, 0, 0, 0.4);
+    box-shadow: 0 2px 4px color-mix(in srgb, var(--app-text), transparent 80%);
+    cursor: pointer;
 }
 
 .checkbox-wrapper.is-selected {
-    border-color: var(--p-primary-color);
-    background: rgba(0, 0, 0, 0.7);
+    border-color: var(--app-accent);
+    background: var(--app-accent);
 }
 
 .selection-tick {
-    color: var(--p-primary-color);
+    color: var(--app-accent-fg);
     font-size: 0.85rem;
     font-weight: 900;
     display: block;
-    -webkit-text-stroke: 1px var(--p-primary-color);
-    /* Extra boldness */
 }
 
 .history-item:hover .checkbox-wrapper,
@@ -548,8 +555,8 @@ const handleUnlike = (event: MouseEvent, id: string) => {
     height: 1rem;
     border: none;
     border-radius: 50%;
-    background: rgba(0, 0, 0, 0.6);
-    color: white;
+    background: var(--app-overlay-bg);
+    color: var(--app-overlay-text);
     cursor: pointer;
     display: flex;
     align-items: center;
@@ -563,7 +570,8 @@ const handleUnlike = (event: MouseEvent, id: string) => {
 }
 
 .delete-btn:hover {
-    background: var(--p-red-500);
+    background: var(--app-danger-soft);
+    color: var(--app-danger);
 }
 
 .heart-btn {
@@ -575,8 +583,8 @@ const handleUnlike = (event: MouseEvent, id: string) => {
     padding: 0 0.2rem;
     border: none;
     border-radius: 0.5rem;
-    background: rgba(0, 0, 0, 0.6);
-    color: var(--p-red-400);
+    background: var(--app-overlay-bg);
+    color: var(--app-danger);
     cursor: pointer;
     display: flex;
     align-items: center;
@@ -591,13 +599,13 @@ const handleUnlike = (event: MouseEvent, id: string) => {
 }
 
 .heart-btn:hover {
-    background: var(--p-red-500);
-    color: white;
+    background: var(--app-accent);
+    color: var(--app-accent-fg);
 }
 
 .like-count {
     font-size: 0.6rem;
-    color: white;
+    color: var(--app-overlay-text);
 }
 
 .unheart-btn {
@@ -609,8 +617,8 @@ const handleUnlike = (event: MouseEvent, id: string) => {
     padding: 0 0.2rem;
     border: none;
     border-radius: 0.5rem;
-    background: rgba(0, 0, 0, 0.6);
-    color: var(--p-surface-400);
+    background: var(--app-overlay-bg);
+    color: color-mix(in srgb, var(--app-overlay-text), transparent 30%);
     cursor: pointer;
     display: flex;
     align-items: center;
@@ -624,8 +632,8 @@ const handleUnlike = (event: MouseEvent, id: string) => {
 }
 
 .unheart-btn:hover {
-    background: var(--p-surface-500);
-    color: white;
+    background: var(--app-danger-soft);
+    color: var(--app-danger);
 }
 
 .overlay {
@@ -634,8 +642,8 @@ const handleUnlike = (event: MouseEvent, id: string) => {
     left: 0;
     right: 0;
     padding: 0.15rem;
-    background: linear-gradient(transparent, rgba(0, 0, 0, 0.7));
-    color: white;
+    background: linear-gradient(transparent, var(--app-overlay-bg));
+    color: var(--app-overlay-text);
     font-size: 0.55rem;
     text-align: center;
     opacity: 0;
@@ -653,7 +661,7 @@ const handleUnlike = (event: MouseEvent, id: string) => {
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    color: var(--p-surface-400);
+    color: var(--app-text-muted);
     gap: 0.25rem;
     font-size: 0.8rem;
 }

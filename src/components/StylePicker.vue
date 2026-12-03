@@ -156,8 +156,9 @@ const selectStyle = (name: string) => {
         </div>
 
         <div class="style-grid">
-            <div v-for="style in filteredStyles" :key="style.name" class="style-item"
-                data-testid="style-picker-item"
+            <button v-for="style in filteredStyles" :key="style.name" type="button" class="style-item"
+                data-testid="style-picker-item" :aria-label="`Use style ${style.name}`"
+                :aria-pressed="style.name === modelValue"
                 :class="{ 'active': style.name === modelValue }" @click="selectStyle(style.name)">
                 <div class="style-thumb-wrapper">
                     <div v-if="style.name === 'No Style'" class="thumb-placeholder no-style">
@@ -180,7 +181,7 @@ const selectStyle = (name: string) => {
                 <div class="style-info">
                     <span class="style-name">{{ style.name }}</span>
                 </div>
-            </div>
+            </button>
         </div>
     </div>
 </template>
@@ -211,12 +212,17 @@ const selectStyle = (name: string) => {
     display: flex;
     flex-direction: column;
     gap: 0.4rem;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: center;
     cursor: pointer;
-    transition: transform 0.1s;
 }
 
-.style-item:hover {
-    transform: translateY(-2px);
+.style-item:hover .style-thumb-wrapper {
+    border-color: var(--app-border-strong);
 }
 
 .style-thumb-wrapper {
@@ -227,13 +233,13 @@ const selectStyle = (name: string) => {
     position: relative;
     background: var(--app-card);
     border: 2px solid transparent;
-    transition: all 0.2s;
-    box-shadow: 0 2px 4px rgba(0, 0, 0, 0.2);
+    transition: border-color 0.15s;
+    box-shadow: 0 1px 3px color-mix(in srgb, var(--app-text), transparent 88%);
 }
 
 .style-item.active .style-thumb-wrapper {
-    border-color: var(--p-primary-500);
-    box-shadow: 0 0 8px var(--p-primary-500);
+    border-color: var(--app-selected-border);
+    box-shadow: 0 0 0 1px var(--app-selected-border);
 }
 
 .style-thumb-wrapper img {
@@ -280,21 +286,22 @@ const selectStyle = (name: string) => {
     position: absolute;
     top: 4px;
     right: 4px;
-    background: rgba(0, 0, 0, 0.6);
-    color: white;
+    background: var(--app-overlay-bg);
+    color: var(--app-overlay-text);
     font-size: 0.6rem;
     padding: 1px 4px;
     border-radius: 4px;
-    backdrop-filter: blur(2px);
 }
 
 .active-overlay {
     position: absolute;
     top: 4px;
     left: 4px;
-    color: var(--p-primary-400);
-    font-size: 1rem;
-    filter: drop-shadow(0 0 2px rgba(0, 0, 0, 0.5));
+    color: var(--app-accent-fg);
+    background: var(--app-accent);
+    border-radius: 999px;
+    font-size: 0.85rem;
+    line-height: 1;
 }
 
 @media (max-width: 480px) {

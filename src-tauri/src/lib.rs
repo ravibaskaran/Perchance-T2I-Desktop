@@ -14,6 +14,7 @@ mod freellm;
 mod moss;
 mod png_meta;
 mod pollinations;
+mod prompt_improve;
 mod secrets;
 
 fn default_preserve_metadata() -> bool {
@@ -628,6 +629,8 @@ pub fn run() {
             freellm::freellm_clear_token,
             freellm::freellm_sync_media_models,
             freellm::freellm_generate,
+            prompt_improve::freellm_improve_prompt,
+            prompt_improve::freellm_list_text_models,
             png_meta::embed_png_metadata,
             png_meta::read_png_metadata_base64,
             png_meta::read_image_metadata_file

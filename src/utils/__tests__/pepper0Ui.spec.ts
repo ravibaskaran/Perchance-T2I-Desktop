@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { createApp } from 'vue';
+import { createApp, nextTick } from 'vue';
 import { createPinia, setActivePinia } from 'pinia';
 import { mount, flushPromises } from '@vue/test-utils';
 import PrimeVue from 'primevue/config';
@@ -77,6 +77,22 @@ describe('Pepper0 Colab UI & ImagePreview', () => {
         invokeMock.mockReset();
         listenMock.mockClear();
         setupDomEnv();
+    });
+
+    it('shows idle and indeterminate generation labels on the provider control', async () => {
+        const genStore = useGeneratorStore();
+        const cp = await mountControlPanel();
+        const findGenerationButton = () => cp.findAll('button').find((button) =>
+            button.text().includes(genStore.isGenerating ? 'Generating…' : 'Generate'),
+        );
+
+        expect(findGenerationButton()?.text()).toContain('Generate');
+        expect(findGenerationButton()?.text()).not.toContain('Generating…');
+
+        genStore.isGenerating = true;
+        await nextTick();
+        expect(findGenerationButton()?.text()).toContain('Generating…');
+
     });
 
     it('renders single-server Start / Stop / Check controls, Civitai hint, and no Ref Img badge on Colab model', async () => {

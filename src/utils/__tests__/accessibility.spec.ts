@@ -1,12 +1,37 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest';
 // @ts-expect-error Node typings are not part of the browser app tsconfig; Vitest runs this test in Node.
 import { readFileSync } from 'node:fs';
+import { createApp } from 'vue';
+import { createPinia, setActivePinia } from 'pinia';
+import { mount, flushPromises, type VueWrapper } from '@vue/test-utils';
+import PrimeVue from 'primevue/config';
+import Tooltip from 'primevue/tooltip';
+import App from '../../App.vue';
+import { useScratchpadStore } from '../../stores/scratchpadStore';
 
 declare const process: { cwd(): string };
+
+vi.mock('@tauri-apps/api/core', () => ({
+    invoke: vi.fn(),
+}));
+
+vi.mock('@tauri-apps/api/event', () => ({
+    listen: async () => () => {},
+}));
+
+vi.mock('primevue/useconfirm', () => ({
+    useConfirm: () => ({ require: vi.fn() }),
+}));
+
+vi.mock('primevue/usetoast', () => ({
+    useToast: () => ({ add: vi.fn() }),
+}));
 
 const projectRoot = process.cwd();
 const controlPanelSource = readFileSync(`${projectRoot}/src/components/ControlPanel.vue`, 'utf8');
 const globalStyles = readFileSync(`${projectRoot}/src/style.css`, 'utf8');
+const appSource = readFileSync(`${projectRoot}/src/App.vue`, 'utf8');
+const scratchpadWorkspaceSource = readFileSync(`${projectRoot}/src/components/ScratchpadWorkspace.vue`, 'utf8');
 
 function controlMarkup(testId: string): string {
     const escapedId = testId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -64,5 +89,142 @@ describe('UI accessibility regressions', () => {
             expect(background, `${theme} accent token`).not.toBe('');
             expect(contrastRatio(foreground, background), `${foreground} on ${background}`).toBeGreaterThanOrEqual(4.5);
         }
+    });
+
+    it('keeps small subtle text and danger text at WCAG AA contrast on every surface in both themes', () => {
+        const themes = [
+            [':root', 'light'],
+            ['html.p-dark', 'dark'],
+        ] as const;
+        const surfaces = ['--app-bg', '--app-panel', '--app-card'];
+
+        for (const [selector, theme] of themes) {
+            for (const token of ['--app-text-subtle', '--app-danger']) {
+                const foreground = cssToken(selector, token);
+                expect(foreground, `${theme} ${token}`).not.toBe('');
+                for (const surface of surfaces) {
+                    const background = cssToken(selector, surface);
+                    expect(background, `${theme} ${surface}`).not.toBe('');
+                    expect(contrastRatio(foreground, background), `${theme} ${token} on ${surface}`)
+                        .toBeGreaterThanOrEqual(4.5);
+                }
+            }
+        }
+    });
+});
+
+describe('Mounted shell accessibility', () => {
+    let wrapper: VueWrapper | null = null;
+
+    beforeEach(() => {
+        const pinia = createPinia();
+        createApp({}).use(pinia);
+        setActivePinia(pinia);
+        Object.defineProperty(window, 'matchMedia', {
+            writable: true,
+            configurable: true,
+            value: vi.fn().mockImplementation((query: string) => ({
+                matches: false,
+                media: query,
+                onchange: null,
+                addListener: vi.fn(),
+                removeListener: vi.fn(),
+                addEventListener: vi.fn(),
+                removeEventListener: vi.fn(),
+                dispatchEvent: vi.fn(),
+            })),
+        });
+        vi.stubGlobal('ResizeObserver', class {
+            observe() {}
+            unobserve() {}
+            disconnect() {}
+        });
+        vi.stubGlobal('URL', {
+            createObjectURL: vi.fn(() => 'blob:a11y-mock'),
+            revokeObjectURL: vi.fn(),
+        });
+        wrapper = mount(App, {
+            attachTo: document.body,
+            global: {
+                plugins: [PrimeVue],
+                directives: { tooltip: Tooltip },
+            },
+        });
+    });
+
+    afterEach(() => {
+        wrapper?.unmount();
+        wrapper = null;
+        document.body.innerHTML = '';
+        vi.unstubAllGlobals();
+    });
+
+    it('gives every interactive control a focus-visible ring', () => {
+        expect(globalStyles).toContain(':focus-visible');
+        expect(globalStyles).toContain('outline: 2px solid var(--app-selected-border)');
+        expect(appSource).toContain(':focus-visible');
+    });
+
+    it('moves keyboard focus onto each workspace navigation item', async () => {
+        await flushPromises();
+        for (const id of ['create', 'library', 'scratchpad', 'settings']) {
+            const button = wrapper!.get(`[data-testid="workspace-${id}-btn"]`).element as HTMLElement;
+            button.focus();
+            expect(document.activeElement).toBe(button);
+            expect(button.tabIndex).toBe(0);
+        }
+    });
+
+    it('keeps the four workspace items in a logical tab order', async () => {
+        await flushPromises();
+        const nav = wrapper!.get('[data-testid="workspace-nav"]').element;
+        const ids = Array.from(nav.querySelectorAll('button')).map((button) => button.getAttribute('data-testid'));
+        expect(ids).toEqual([
+            'workspace-create-btn',
+            'workspace-library-btn',
+            'workspace-scratchpad-btn',
+            'workspace-settings-btn',
+        ]);
+    });
+
+    it('announces workspace changes through an aria-live status region', async () => {
+        await flushPromises();
+        const status = wrapper!.get('[data-testid="workspace-status"]');
+        expect(status.attributes('aria-live')).toBe('polite');
+        expect(status.attributes('role')).toBe('status');
+        expect(status.text()).toContain('Workspace: Create');
+
+        await wrapper!.get('[data-testid="workspace-library-btn"]').trigger('click');
+        await flushPromises();
+        expect(wrapper!.get('[data-testid="workspace-status"]').text()).toContain('Workspace: Library');
+    });
+
+    it('labels every workspace region and the settings section navigation', async () => {
+        await flushPromises();
+        const labels = wrapper!.findAll('.workspace').map((section) => section.attributes('aria-label'));
+        expect(labels).toEqual([
+            'Create workspace',
+            'Library workspace',
+            'Scratchpad workspace',
+            'Settings workspace',
+        ]);
+        expect(wrapper!.get('[data-testid="settings-sections"]').attributes('aria-label')).toBe('Settings sections');
+        expect(wrapper!.get('[data-testid="workspace-scratchpad"] [aria-label="Persistent scratchpad"]')
+            .attributes('aria-label')).toBe('Persistent scratchpad');
+    });
+
+    it('names the header scratchpad toggle with its live state', async () => {
+        await flushPromises();
+        const label = () => wrapper!.get('[data-testid="header-scratchpad-btn"]').attributes('aria-label');
+        expect(label()).toBe('Persistent scratchpad (Off)');
+
+        useScratchpadStore().positiveText = 'golden hour';
+        await flushPromises();
+        expect(label()).toBe('Persistent scratchpad (Pos)');
+    });
+
+    it('ships a reduced-motion media query', () => {
+        expect(globalStyles).toContain('@media (prefers-reduced-motion: reduce)');
+        expect(scratchpadWorkspaceSource).toContain('prefers-reduced-motion');
     });
 });

@@ -1,5 +1,5 @@
 :root {
-    font-family: Inter, system-ui, Avenir, Helvetica, Arial, sans-serif;
+    font-family: system-ui, "Segoe UI", Avenir, Helvetica, Arial, sans-serif;
     line-height: 1.5;
     font-weight: 400;
     color-scheme: light;
@@ -21,12 +21,12 @@
     --app-border-strong: #cbd5e1;
     --app-text: #111827;
     --app-text-muted: #4b5563;
-    --app-text-subtle: #6b7280;
+    --app-text-subtle: #5f6773;
     --app-accent: #047857;
     --app-accent-fg: #ffffff;
     --app-accent-soft: rgba(4, 120, 87, 0.12);
     --app-accent-border: rgba(4, 120, 87, 0.35);
-    --app-danger: #dc2626;
+    --app-danger: #b91c1c;
     --app-danger-soft: rgba(220, 38, 38, 0.1);
     --app-danger-border: rgba(220, 38, 38, 0.32);
     --app-overlay-bg: rgba(15, 23, 42, 0.72);
@@ -51,7 +51,7 @@ html.p-dark {
     --app-border-strong: #374151;
     --app-text: #eceef2;
     --app-text-muted: #9ca3af;
-    --app-text-subtle: #6b7280;
+    --app-text-subtle: #9aa3b2;
     --app-accent: #10b981;
     --app-accent-fg: #052e1e;
     --app-accent-soft: rgba(16, 185, 129, 0.14);
@@ -67,15 +67,30 @@ html.p-dark {
 
 * {
     box-sizing: border-box;
-    /* Scroll containers (prompt list, history) still scroll by wheel, without visible scrollbar chrome. */
-    scrollbar-width: none;
-    -ms-overflow-style: none;
+    /* Scrollbars stay visible and themed: hidden chrome made overflowed controls look clipped. */
+    scrollbar-width: thin;
+    scrollbar-color: var(--app-border-strong) transparent;
 }
 
 *::-webkit-scrollbar {
-    width: 0;
-    height: 0;
-    display: none;
+    width: 10px;
+    height: 10px;
+}
+
+*::-webkit-scrollbar-track {
+    background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+    background: var(--app-border-strong);
+    border: 2px solid transparent;
+    border-radius: 999px;
+    background-clip: content-box;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+    background: var(--app-text-subtle);
+    background-clip: content-box;
 }
 
 html,
@@ -90,28 +105,71 @@ body,
     color: var(--app-text);
 }
 
+/* Utility: announced to screen readers, never rendered visually. */
+.sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    clip-path: inset(50%);
+    white-space: nowrap;
+    border: 0;
+}
+
+:where(button, a, input, textarea, select, [tabindex]):focus-visible {
+    outline: 2px solid var(--app-selected-border);
+    outline-offset: 2px;
+}
+
+::selection {
+    background: var(--app-accent-soft);
+    color: var(--app-text);
+}
+
+html {
+    caret-color: var(--app-accent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+        scroll-behavior: auto !important;
+    }
+}
+
 /* Layout */
 .app-layout {
     display: flex;
+    flex: 1;
     width: 100%;
-    height: 100%;
+    min-width: 0;
+    min-height: 0;
     background: var(--app-bg);
     color: var(--app-text);
 }
 
 .main-area {
-    flex-grow: 1;
+    flex: 1;
     display: flex;
     flex-direction: column;
-    height: 100%;
+    min-width: 0;
+    min-height: 0;
     overflow: hidden;
 }
 
 .preview-area {
-    flex-grow: 1;
+    flex: 1;
     display: flex;
     align-items: center;
     justify-content: center;
+    min-height: 8rem;
     background: var(--app-panel);
     padding: 0;
     overflow: hidden;

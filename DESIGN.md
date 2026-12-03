@@ -1,6 +1,6 @@
 # UI design: image-first desktop studio
 
-**Status: proposed, not implemented.** The supplied renders establish the direction for a Windows desktop interface: a warm neutral workspace, restrained green accents, clear controls, and images as the focal point. This document resolves inconsistencies between the conceptual renders into one implementable system. Read [the architecture](docs/ui-redesign-architecture.md) and [delivery plan](docs/ui-redesign-plan.md) alongside it.
+**Status: implemented.** The supplied renders established the direction for a Windows desktop interface: a warm neutral workspace, restrained green accents, clear controls, and images as the focal point. This document resolves inconsistencies between the conceptual renders into one implementable system. Read [the architecture](docs/ui-redesign-architecture.md) and [delivery plan](docs/ui-redesign-plan.md) alongside it.
 
 ## Visual references
 
@@ -13,10 +13,12 @@
 
 The renders are conceptual, not pixel-perfect contracts. Example prompts, model names, counts, connection indicators and GPU details are not claims about available features or current state. Their typography and title bars differ: use the Create/Settings sans-serif direction consistently, and retain the existing native Windows window controls rather than reproducing decorative duplicates. The [Genim inspiration](https://dribbble.com/shots/26727717-Genim-Ai-Image-Generator) informs visual restraint, not a requirement to copy its product or monochrome palette.
 
+Implementation follows the rules below, not the renders' pixel values: one navigation shell and four workspaces, the `--app-*` token themes, the viewport and inner-scroll constraints, and progressive disclosure of advanced controls. Nothing in the images should be read as a screenshot of the shipped app.
+
 ## Shared design system
 
 - **Hierarchy:** shell navigation first, task controls second, image/content first within each workspace. Primary action is visually strongest; avoid repeated prominent buttons.
-- **Colour:** warm off-white light surfaces, dark readable text, fine neutral dividers, deep green for active selection and primary actions. Provide equivalent dark surfaces and sufficient contrast in both themes. Use semantic `--app-*` variables via `themeStore.ts`; do not hard-code a light-only palette. Exact values are implementation proposals to be contrast-tested, not extracted claims from renders.
+- **Colour:** warm off-white light surfaces, dark readable text, fine neutral dividers, deep green for active selection and primary actions. Provide equivalent dark surfaces and sufficient contrast in both themes. Use semantic `--app-*` variables via `themeStore.ts`; do not hard-code a light-only palette. Exact values are implementation choices, not extracted claims from renders, and native-rendered contrast still needs a visual check in both themes.
 - **Type:** Windows-friendly system sans-serif stack, one compact scale, normal line height and readable labels. Avoid the oversized serif in two renders, decorative type and external font dependencies.
 - **Controls:** consistent bordered inputs and rounded cards, labelled icons and visible keyboard focus. Show hover, selected, disabled, loading, success and error states. Status uses text plus icon, never colour alone.
 - **Motion:** quick functional feedback only, respect reduced-motion preferences. No decorative animation required.
@@ -50,6 +52,16 @@ Adapt the existing Browse Images workspace into Library. Keep search, favourites
 ## Settings
 
 Provide Connections, Generation, Appearance, Storage and Advanced only where their existing functionality can be mapped. Within Connections, retain Community Proxy, Local Colab & Endpoints, Pollinations, FreeLLM and HF Spaces. Provider cards surface the few actions needed to connect and check; endpoint CRUD, profile parameters, model sync/import and bridge diagnostics stay reachable under explicit advanced disclosure. Do not remove working capabilities, endpoint configurations or credentials merely because they are absent from the render. Key fields show status, not secret values; changing/removing a key is deliberate. A check or sync must report its own actual result.
+
+## Implemented versus outstanding
+
+**Implemented and automatically tested:** the single navigation shell and four workspaces kept mounted with `v-show`, light/dark/system tokens, bounded inner scrolling, the sticky Generate dock at `1024x720`, Library filter and inspector overlays, the scratchpad merge and toggle contract, Library search/filters/restore, and the prompt-improvement state machine with its request construction. Gates `vue-tsc`, `npm test`, `npm run build` and `cargo test` pass on the author's machine.
+
+**Live-verified once:** FreeLLM text model listing and a single text completion, using the existing Credential Manager key.
+
+**Unverified, so not claimed:** real Windows DPI scaling and enlarged text, live image generation on all four providers, Real-ESRGAN GPU upscaling, portable operation on another machine, real screen-reader behaviour, HTTP-level cancellation of an in-flight improvement request, and a second live check of the exact `stream:false` + `max_tokens:512` payload.
+
+The acceptance criteria below remain the design contract. Native WebView2 geometry, workspace switching, theme switching and computed contrast were checked over CDP at both required viewport sizes; real DPI scaling, screen-reader behaviour and live providers remain open work, not shipped claims. See [docs/ui-redesign-plan.md](docs/ui-redesign-plan.md) for the release verification record.
 
 ## Acceptance
 

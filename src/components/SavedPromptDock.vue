@@ -323,13 +323,13 @@ defineExpose({
         </div>
 
         <div v-if="!isCollapsed" class="dock-body">
-            <div v-if="isLoading" class="dock-state" data-testid="dock-loading">
+            <div v-if="isLoading" class="dock-state" data-testid="dock-loading" role="status" aria-live="polite">
                 Loading saved prompt...
             </div>
-            <div v-else-if="loadError" class="dock-state dock-error" data-testid="dock-error">
+            <div v-else-if="loadError" class="dock-state dock-error" data-testid="dock-error" role="alert">
                 Couldn't read saved prompt: {{ loadError }}
             </div>
-            <div v-else-if="!inspectedRecord" class="dock-state" data-testid="dock-empty">
+            <div v-else-if="!inspectedRecord" class="dock-state" data-testid="dock-empty" role="status">
                 Select an image to inspect its saved prompt.
             </div>
             <template v-else>
@@ -504,7 +504,7 @@ defineExpose({
 }
 
 .dock-error {
-    color: var(--p-red-400);
+    color: var(--app-danger);
 }
 
 .prompt-scroll {
@@ -564,7 +564,7 @@ defineExpose({
 }
 
 .detail-value {
-    color: var(--p-surface-100);
+    color: var(--app-text);
     word-break: break-word;
     user-select: text;
 }
@@ -590,7 +590,7 @@ defineExpose({
     align-items: center;
     gap: 0.4rem;
     font-size: 0.76rem;
-    color: var(--p-surface-300);
+    color: var(--app-text-muted);
     cursor: pointer;
 }
 </style>

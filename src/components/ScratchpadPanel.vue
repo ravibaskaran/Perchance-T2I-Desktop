@@ -5,6 +5,11 @@ import { useGeneratorStore } from '../stores/generatorStore';
 import { useMossStore } from '../stores/mossStore';
 import { isGuidanceLocked } from '../utils/mossLogic';
 
+defineProps<{
+    /** Render as the Scratchpad workspace editor: always visible, no Hide action. */
+    embedded?: boolean;
+}>();
+
 const scratchpadStore = useScratchpadStore();
 const store = useGeneratorStore();
 const mossStore = useMossStore();
@@ -29,7 +34,7 @@ const hasAnyText = computed(() => scratchpadStore.positiveText.length > 0 || scr
 </script>
 
 <template>
-    <section v-if="scratchpadStore.isOpen" class="scratchpad-panel" aria-label="Persistent scratchpad">
+    <section v-if="embedded || scratchpadStore.isOpen" class="scratchpad-panel" aria-label="Persistent scratchpad">
         <header class="sp-header">
             <div class="sp-title-group">
                 <i class="pi pi-bookmark sp-icon"></i>
@@ -57,7 +62,7 @@ const hasAnyText = computed(() => scratchpadStore.positiveText.length > 0 || scr
                 </div>
                 <button v-if="hasAnyText" type="button" class="sp-text-btn" data-testid="scratchpad-clear-all"
                     @click="scratchpadStore.clearAll()">Clear all</button>
-                <button type="button" class="sp-text-btn" data-testid="scratchpad-hide-btn"
+                <button v-if="!embedded" type="button" class="sp-text-btn" data-testid="scratchpad-hide-btn"
                     title="Hide scratchpad" @click="scratchpadStore.setOpen(false)">Hide</button>
             </div>
         </header>

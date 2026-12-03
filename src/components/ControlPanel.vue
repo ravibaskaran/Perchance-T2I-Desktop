@@ -34,6 +34,7 @@ import Checkbox from 'primevue/checkbox';
 import Dialog from 'primevue/dialog';
 import { useToast } from 'primevue/usetoast';
 import StyleManager from './StyleManager.vue';
+import ImprovePromptHost from './ImprovePromptHost.vue';
 import ModelManager, { type ProviderSettingsSection } from './ModelManager.vue';
 import StylePicker from './StylePicker.vue';
 import Popover from 'primevue/popover';
@@ -749,12 +750,13 @@ const formattedPreviewNegative = computed(() =>
         <!-- Shared Language Popover -->
         <Popover ref="languagePopover">
             <div class="language-options-grid">
-                <div v-for="lang in languageOptions" :key="lang.code" class="lang-option"
-                    :class="{ active: store.config.language === lang.code }" @click="selectLanguage(lang.code)">
+                <button v-for="lang in languageOptions" :key="lang.code" type="button" class="lang-option"
+                    :class="{ active: store.config.language === lang.code }" :aria-pressed="store.config.language === lang.code"
+                    @click="selectLanguage(lang.code)">
                     <img :src="`https://flagcdn.com/w20/${lang.flag}.png`" :alt="lang.label"
                         class="flag-icon-small" />
                     <span>{{ lang.label }}</span>
-                </div>
+                </button>
             </div>
         </Popover>
 
@@ -773,6 +775,9 @@ const formattedPreviewNegative = computed(() =>
                     data-testid="clear-prompt-btn" />
             </div>
         </div>
+
+        <!-- Prompt improvement: optional, explicit, and independent of the image model selector. -->
+        <ImprovePromptHost />
 
         <!-- Negative -->
         <div class="prompt-row" :class="{ 'dimmed-field': (isMossProvider && mossCfgLocked) || isFreellmProvider }">
@@ -846,164 +851,194 @@ const formattedPreviewNegative = computed(() =>
 
         <!-- Community Proxy / Pollinations / FreeLLMAPI Parameters -->
         <template v-if="!isMossProvider">
-            <!-- CFG (Community Proxy / Custom only) -->
-            <div class="row" v-if="!isPollinationsProvider && !isFreellmProvider">
-                <span class="hint param-label">CFG {{ store.config.guidanceScale }}</span>
-                <Slider v-model="store.config.guidanceScale" :min="1" :max="20" :step="0.5" class="flex-1"
-                    data-testid="pepper0-cfg-slider" />
-            </div>
+            <!-- Progressive disclosure keeps the Generate dock in view at 1024x720. -->
+            <details class="advanced-settings" data-testid="advanced-settings">
+                <summary class="advanced-summary">
+                    <i class="pi pi-chevron-right adv-chevron" aria-hidden="true"></i>
+                    <span>Advanced settings</span>
+                </summary>
+                <div class="advanced-body">
+                    <!-- CFG (Community Proxy / Custom only) -->
+                    <div class="row" v-if="!isPollinationsProvider && !isFreellmProvider">
+                        <span class="hint param-label">CFG {{ store.config.guidanceScale }}</span>
+                        <Slider v-model="store.config.guidanceScale" :min="1" :max="20" :step="0.5" class="flex-1"
+                            data-testid="pepper0-cfg-slider" />
+                    </div>
 
-            <!-- Pepper0 / Colab JANKU v5 Parameters -->
-            <template v-if="isColabPepper0">
-                <div class="row">
-                    <span class="hint param-label">Steps {{ store.config.steps ?? 30 }}</span>
-                    <Slider v-model="pepper0Steps" :min="10" :max="50" :step="1" class="flex-1"
-                        data-testid="pepper0-steps-slider" />
+                    <!-- Pepper0 / Colab JANKU v5 Parameters -->
+                    <template v-if="isColabPepper0">
+                        <div class="row">
+                            <span class="hint param-label">Steps {{ store.config.steps ?? 30 }}</span>
+                            <Slider v-model="pepper0Steps" :min="10" :max="50" :step="1" class="flex-1"
+                                data-testid="pepper0-steps-slider" />
+                        </div>
+
+                        <div class="row">
+                            <span class="hint param-label">LoRA {{ (store.config.loraStrength ?? 0.7).toFixed(2) }}</span>
+                            <Slider v-model="pepper0LoraStrength" :min="0" :max="1.2" :step="0.05" class="flex-1"
+                                data-testid="pepper0-lora-slider" />
+                        </div>
+                    </template>
+
+                    <!-- Count -->
+                    <div class="row">
+                        <label for="count" class="hint param-label" style="cursor: pointer;">Count {{
+                            store.config.count }}</label>
+                        <Slider v-model="store.config.count" :min="1" :max="isPollinationsProvider || isFreellmProvider ? 8 : 30"
+                            :step="1" class="flex-1" />
+                    </div>
+
+                    <!-- Seed -->
+                    <div class="row" v-if="!isFreellmProvider">
+                        <Checkbox v-model="store.config.useSeed" :binary="true" inputId="useSeed" />
+                        <label for="useSeed" class="hint" style="cursor: pointer; min-width: 2rem;">Seed</label>
+                        <InputNumber v-model="store.config.seed" :disabled="!store.config.useSeed" :useGrouping="false"
+                            :placeholder="store.config.useSeed ? '' : 'Random'" class="flex-1" />
+                    </div>
+
+                    <!-- Auto pepper0 trigger -->
+                    <div v-if="isColabPepper0" class="row pepper0-trigger-row">
+                        <Checkbox v-model="pepper0AutoTrigger" :binary="true" inputId="pepper0AutoTrigger"
+                            data-testid="pepper0-auto-trigger" />
+                        <label for="pepper0AutoTrigger" class="hint pepper0-trigger-label">
+                            Auto <code>pepper0</code> trigger
+                        </label>
+                    </div>
                 </div>
+            </details>
 
-                <div class="row">
-                    <span class="hint param-label">LoRA {{ (store.config.loraStrength ?? 0.7).toFixed(2) }}</span>
-                    <Slider v-model="pepper0LoraStrength" :min="0" :max="1.2" :step="0.05" class="flex-1"
-                        data-testid="pepper0-lora-slider" />
-                </div>
-            </template>
-
-            <!-- Count -->
-            <div class="row">
-                <label for="count" class="hint param-label" style="cursor: pointer;">Count {{ store.config.count
-                    }}</label>
-                <Slider v-model="store.config.count" :min="1" :max="isPollinationsProvider || isFreellmProvider ? 8 : 30" :step="1"
-                    class="flex-1" />
-            </div>
-
-            <!-- Seed -->
-            <div class="row" v-if="!isFreellmProvider">
-                <Checkbox v-model="store.config.useSeed" :binary="true" inputId="useSeed" />
-                <label for="useSeed" class="hint" style="cursor: pointer; min-width: 2rem;">Seed</label>
-                <InputNumber v-model="store.config.seed" :disabled="!store.config.useSeed" :useGrouping="false"
-                    :placeholder="store.config.useSeed ? '' : 'Random'" class="flex-1" />
-            </div>
-
-            <!-- Auto pepper0 trigger -->
-            <div v-if="isColabPepper0" class="row pepper0-trigger-row">
-                <Checkbox v-model="pepper0AutoTrigger" :binary="true" inputId="pepper0AutoTrigger"
-                    data-testid="pepper0-auto-trigger" />
-                <label for="pepper0AutoTrigger" class="hint pepper0-trigger-label">
-                    Auto <code>pepper0</code> trigger
-                </label>
-            </div>
-
-            <div v-if="isPollinationsProvider && pollinationsBlockReason" class="moss-block-text"
+            <div v-if="isPollinationsProvider && pollinationsBlockReason" class="moss-block-text" role="alert"
                 data-testid="pollinations-block-banner">
-                {{ pollinationsBlockReason }}
+                <i class="pi pi-exclamation-triangle" aria-hidden="true"></i>
+                <span>{{ pollinationsBlockReason }}</span>
             </div>
-            <div v-if="isFreellmProvider && freellmBlockReason" class="moss-block-text"
+            <div v-if="isFreellmProvider && freellmBlockReason" class="moss-block-text" role="alert"
                 data-testid="freellm-block-banner">
-                {{ freellmBlockReason }}
+                <i class="pi pi-exclamation-triangle" aria-hidden="true"></i>
+                <span>{{ freellmBlockReason }}</span>
             </div>
 
-            <!-- Dimensions & Generate -->
-            <div class="row">
-                <div class="button-group">
-                    <Button icon="pi pi-mobile" @click="store.config.width = 768; store.config.height = 1024"
-                        v-tooltip.top="'Portrait'" severity="secondary" size="small"
-                        :outlined="!(store.config.width === 768 && store.config.height === 1024)" />
-                    <Button icon="pi pi-stop" @click="store.config.width = 1024; store.config.height = 1024"
-                        v-tooltip.top="'Square'" severity="secondary" size="small"
-                        :outlined="!(store.config.width === 1024 && store.config.height === 1024)" />
-                    <Button icon="pi pi-tablet" @click="store.config.width = 1024; store.config.height = 768"
-                        v-tooltip.top="'Landscape'" severity="secondary" size="small"
-                        :outlined="!(store.config.width === 1024 && store.config.height === 768)" />
-                </div>
-                <div class="flex-1" style="display: flex; gap: 0.5rem">
-                    <Button icon="pi pi-lightbulb" severity="warn" v-tooltip.top="'Random Prompt'"
-                        :loading="isRandomizing" @click="generateRandomPrompt" />
-                    <Button label="Generate" icon="pi pi-bolt" @click="generate" :loading="store.isGenerating"
-                        :disabled="!store.isGenerating && ((isPollinationsProvider && pollinationsBlockReason !== null) || (isFreellmProvider && freellmBlockReason !== null))"
-                        fluid class="flex-1" />
-                    <Button v-if="store.isGenerating" icon="pi pi-times" severity="danger" outlined
-                        v-tooltip.top="'Stop / Reset Generation'" @click="cancelGeneration" />
+            <!-- Dimensions & Generate: docked so the primary action stays in view. -->
+            <div class="action-dock">
+                <div class="row">
+                    <div class="button-group" role="group" aria-label="Aspect ratio">
+                        <Button icon="pi pi-mobile" @click="store.config.width = 768; store.config.height = 1024"
+                            v-tooltip.top="'Portrait'" severity="secondary" size="small" aria-label="Portrait"
+                            :outlined="!(store.config.width === 768 && store.config.height === 1024)" />
+                        <Button icon="pi pi-stop" @click="store.config.width = 1024; store.config.height = 1024"
+                            v-tooltip.top="'Square'" severity="secondary" size="small" aria-label="Square"
+                            :outlined="!(store.config.width === 1024 && store.config.height === 1024)" />
+                        <Button icon="pi pi-tablet" @click="store.config.width = 1024; store.config.height = 768"
+                            v-tooltip.top="'Landscape'" severity="secondary" size="small" aria-label="Landscape"
+                            :outlined="!(store.config.width === 1024 && store.config.height === 768)" />
+                    </div>
+                    <div class="flex-1" style="display: flex; gap: 0.5rem">
+                        <Button icon="pi pi-lightbulb" severity="warn" v-tooltip.top="'Random Prompt'"
+                            aria-label="Random prompt" :loading="isRandomizing" @click="generateRandomPrompt" />
+                        <Button :label="store.isGenerating ? 'Generating…' : 'Generate'" icon="pi pi-bolt" @click="generate" :loading="store.isGenerating"
+                            :disabled="!store.isGenerating && ((isPollinationsProvider && pollinationsBlockReason !== null) || (isFreellmProvider && freellmBlockReason !== null))"
+                            fluid class="flex-1" data-testid="generate-btn" />
+                        <Button v-if="store.isGenerating" icon="pi pi-times" severity="danger" outlined
+                            v-tooltip.top="'Stop / Reset Generation'" aria-label="Cancel generation"
+                            @click="cancelGeneration" />
+                    </div>
                 </div>
             </div>
         </template>
 
         <!-- HF Spaces Parameters -->
         <template v-else>
-            <div class="row" v-if="!mossStore.isGenericProfile" data-testid="moss-controls">
-                <SelectButton :modelValue="mossStore.mode" @update:modelValue="mossStore.setMode"
-                    :options="mossModeOptions" optionLabel="label" optionValue="value" :allowEmpty="false" size="small"
-                    fluid />
-            </div>
+            <details class="advanced-settings" data-testid="advanced-settings-moss">
+                <summary class="advanced-summary">
+                    <i class="pi pi-chevron-right adv-chevron" aria-hidden="true"></i>
+                    <span>Advanced settings</span>
+                </summary>
+                <div class="advanced-body">
+                    <div class="row" v-if="!mossStore.isGenericProfile" data-testid="moss-controls">
+                        <SelectButton :modelValue="mossStore.mode" @update:modelValue="mossStore.setMode"
+                            :options="mossModeOptions" optionLabel="label" optionValue="value" :allowEmpty="false"
+                            size="small" fluid />
+                    </div>
 
-            <div class="row">
-                <span class="hint" style="min-width: 4.5rem;">Steps {{ mossStore.steps }}</span>
-                <Slider :modelValue="mossStore.steps" @update:modelValue="(v: number | number[]) => mossStore.setSteps(Array.isArray(v) ? v[0] : v)"
-                    :min="mossStepsRange.min" :max="mossStepsRange.max" :step="1" :disabled="mossStepsRange.locked"
-                    class="flex-1" />
-            </div>
+                    <div class="row">
+                        <span class="hint param-label">Steps {{ mossStore.steps }}</span>
+                        <Slider :modelValue="mossStore.steps" @update:modelValue="(v: number | number[]) => mossStore.setSteps(Array.isArray(v) ? v[0] : v)"
+                            :min="mossStepsRange.min" :max="mossStepsRange.max" :step="1" :disabled="mossStepsRange.locked"
+                            class="flex-1" />
+                    </div>
 
-            <div class="row">
-                <span class="hint" style="min-width: 4.5rem;">CFG {{ mossStore.cfg.toFixed(1) }}</span>
-                <Slider :modelValue="mossStore.cfg" @update:modelValue="(v: number | number[]) => mossStore.setCfg(Array.isArray(v) ? v[0] : v)"
-                    :min="mossStore.isGenericProfile ? 0 : 1" :max="mossStore.isGenericProfile ? 20 : 15"
-                    :step="mossStore.isGenericProfile ? 0.5 : 0.1" :disabled="mossCfgLocked" class="flex-1" />
-            </div>
+                    <div class="row">
+                        <span class="hint param-label">CFG {{ mossStore.cfg.toFixed(1) }}</span>
+                        <Slider :modelValue="mossStore.cfg" @update:modelValue="(v: number | number[]) => mossStore.setCfg(Array.isArray(v) ? v[0] : v)"
+                            :min="mossStore.isGenericProfile ? 0 : 1" :max="mossStore.isGenericProfile ? 20 : 15"
+                            :step="mossStore.isGenericProfile ? 0.5 : 0.1" :disabled="mossCfgLocked" class="flex-1" />
+                    </div>
 
-            <div class="row" v-if="!mossStore.isGenericProfile">
-                <span class="hint" style="min-width: 4.5rem;">Batch {{ mossStore.batch }}</span>
-                <Slider :modelValue="mossStore.batch" @update:modelValue="(v: number | number[]) => mossStore.setBatch(Array.isArray(v) ? v[0] : v)"
-                    :min="1" :max="4" :step="1" class="flex-1" />
-            </div>
+                    <div class="row" v-if="!mossStore.isGenericProfile">
+                        <span class="hint param-label">Batch {{ mossStore.batch }}</span>
+                        <Slider :modelValue="mossStore.batch" @update:modelValue="(v: number | number[]) => mossStore.setBatch(Array.isArray(v) ? v[0] : v)"
+                            :min="1" :max="4" :step="1" class="flex-1" />
+                    </div>
 
-            <div class="row">
-                <div class="button-group">
-                    <Button v-for="preset in MOSS_DIMENSION_PRESETS" :key="preset.label"
-                        :label="`${preset.width}x${preset.height}`" size="small" severity="secondary"
-                        :outlined="!(mossStore.width === preset.width && mossStore.height === preset.height)"
-                        class="moss-dim-btn"
-                        @click="mossStore.setDimensions(preset.width, preset.height)" />
+                    <div class="row">
+                        <div class="button-group" role="group" aria-label="Image size presets">
+                            <Button v-for="preset in MOSS_DIMENSION_PRESETS" :key="preset.label"
+                                :label="`${preset.width}x${preset.height}`" size="small" severity="secondary"
+                                :outlined="!(mossStore.width === preset.width && mossStore.height === preset.height)"
+                                class="moss-dim-btn"
+                                @click="mossStore.setDimensions(preset.width, preset.height)" />
+                        </div>
+                    </div>
+
+                    <div class="row">
+                        <InputNumber :modelValue="mossStore.width"
+                            @update:modelValue="(v: number | null) => mossStore.setDimensions(v ?? mossStore.width, mossStore.height)"
+                            :min="256" :max="2048" :step="16" :useGrouping="false" size="small" fluid
+                            aria-label="Width" />
+                        <span class="hint">x</span>
+                        <InputNumber :modelValue="mossStore.height"
+                            @update:modelValue="(v: number | null) => mossStore.setDimensions(mossStore.width, v ?? mossStore.height)"
+                            :min="256" :max="2048" :step="16" :useGrouping="false" size="small" fluid
+                            aria-label="Height" />
+                    </div>
+
+                    <div class="row">
+                        <Checkbox v-model="mossUseSeed" :binary="true" inputId="mossUseSeed" />
+                        <label for="mossUseSeed" class="hint" style="cursor: pointer; min-width: 2rem;">Seed</label>
+                        <InputNumber v-model="mossSeedValue" :disabled="!mossUseSeed" :min="0" :max="MOSS_SEED_MAX"
+                            :useGrouping="false" :placeholder="mossUseSeed ? '' : 'Random (-1)'" size="small"
+                            class="flex-1" aria-label="Seed" />
+                    </div>
+
+                    <div class="moss-estimate-box" data-testid="moss-estimate-box">
+                        <div class="hint">
+                            Client estimate: ~{{ mossStore.reservationSeconds }}s GPU · Quota:
+                            {{ mossStore.activeLedger.usedSeconds }}/{{ mossStore.quotaBudgetSeconds }}s
+                        </div>
+                        <div v-if="mossStore.ledgerLowWarning" class="moss-warn-text" role="status">
+                            <i class="pi pi-exclamation-triangle" aria-hidden="true"></i>
+                            <span>Low local estimate remaining ({{ mossStore.ledgerRemainingSeconds }}s left).</span>
+                        </div>
+                        <div v-if="mossStore.progressMessage" class="moss-progress-text" role="status" aria-live="polite">
+                            {{ mossStore.progressMessage }}
+                        </div>
+                    </div>
                 </div>
+            </details>
+
+            <div v-if="mossBlockReason" class="moss-block-text" role="alert" data-testid="moss-block-banner">
+                <i class="pi pi-exclamation-triangle" aria-hidden="true"></i>
+                <span>{{ mossBlockReason }}</span>
             </div>
 
-            <div class="row">
-                <InputNumber :modelValue="mossStore.width"
-                    @update:modelValue="(v: number | null) => mossStore.setDimensions(v ?? mossStore.width, mossStore.height)"
-                    :min="256" :max="2048" :step="16" :useGrouping="false" size="small" fluid />
-                <span class="hint">x</span>
-                <InputNumber :modelValue="mossStore.height"
-                    @update:modelValue="(v: number | null) => mossStore.setDimensions(mossStore.width, v ?? mossStore.height)"
-                    :min="256" :max="2048" :step="16" :useGrouping="false" size="small" fluid />
-            </div>
-
-            <div class="row">
-                <Checkbox v-model="mossUseSeed" :binary="true" inputId="mossUseSeed" />
-                <label for="mossUseSeed" class="hint" style="cursor: pointer; min-width: 2rem;">Seed</label>
-                <InputNumber v-model="mossSeedValue" :disabled="!mossUseSeed" :min="0" :max="MOSS_SEED_MAX"
-                    :useGrouping="false" :placeholder="mossUseSeed ? '' : 'Random (-1)'" size="small" class="flex-1" />
-            </div>
-
-            <div class="moss-estimate-box" data-testid="moss-estimate-box">
-                <div class="hint">
-                    Client estimate: ~{{ mossStore.reservationSeconds }}s GPU · Quota:
-                    {{ mossStore.activeLedger.usedSeconds }}/{{ mossStore.quotaBudgetSeconds }}s
+            <div class="action-dock">
+                <div class="row">
+                    <Button :label="store.isGenerating ? 'Generating…' : 'Generate'" icon="pi pi-bolt" @click="generate" :loading="store.isGenerating"
+                        :disabled="!store.isGenerating && mossBlockReason !== null" fluid class="flex-1"
+                        data-testid="moss-generate-btn" />
+                    <Button v-if="store.isGenerating" label="Cancel" icon="pi pi-times" severity="danger" outlined
+                        @click="cancelGeneration" data-testid="moss-cancel-btn" />
                 </div>
-                <div v-if="mossStore.ledgerLowWarning" class="moss-warn-text">
-                    Low local estimate remaining ({{ mossStore.ledgerRemainingSeconds }}s left).
-                </div>
-                <div v-if="mossBlockReason" class="moss-block-text" data-testid="moss-block-banner">
-                    {{ mossBlockReason }}
-                </div>
-                <div v-if="mossStore.progressMessage" class="moss-progress-text">
-                    {{ mossStore.progressMessage }}
-                </div>
-            </div>
-
-            <div class="row">
-                <Button label="Generate" icon="pi pi-bolt" @click="generate" :loading="store.isGenerating"
-                    :disabled="!store.isGenerating && mossBlockReason !== null" fluid class="flex-1"
-                    data-testid="moss-generate-btn" />
-                <Button v-if="store.isGenerating" label="Cancel" icon="pi pi-times" severity="danger" outlined
-                    @click="cancelGeneration" data-testid="moss-cancel-btn" />
             </div>
         </template>
 
@@ -1091,7 +1126,7 @@ const formattedPreviewNegative = computed(() =>
 
 .hint {
     font-size: 0.75rem;
-    color: var(--p-surface-400);
+    color: var(--app-text-subtle);
 }
 
 .model-option {
@@ -1114,7 +1149,7 @@ const formattedPreviewNegative = computed(() =>
 
 .price-hint {
     font-size: 0.7rem;
-    color: var(--p-surface-400);
+    color: var(--app-text-subtle);
 }
 
 .cfg-control {
@@ -1130,7 +1165,7 @@ const formattedPreviewNegative = computed(() =>
 
 .dim-text {
     font-size: 0.875rem;
-    color: var(--p-surface-300);
+    color: var(--app-text-subtle);
 }
 
 .count-input {
@@ -1180,11 +1215,11 @@ const formattedPreviewNegative = computed(() =>
 }
 
 .clear-btn {
-    color: var(--p-surface-400) !important;
+    color: var(--app-text-subtle) !important;
 }
 
 .clear-btn:hover {
-    color: var(--p-red-400) !important;
+    color: var(--app-danger) !important;
     background: transparent !important;
 }
 
@@ -1215,10 +1250,15 @@ const formattedPreviewNegative = computed(() =>
     display: flex;
     align-items: center;
     gap: 0.75rem;
+    width: 100%;
     padding: 0.5rem 0.75rem;
     border-radius: 6px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--app-text);
+    text-align: left;
     cursor: pointer;
-    transition: all 0.2s;
+    transition: background-color 0.15s, color 0.15s;
     font-size: 0.9rem;
 }
 
@@ -1311,7 +1351,7 @@ const formattedPreviewNegative = computed(() =>
 }
 
 .style-trigger-btn:hover {
-    border-color: var(--p-primary-500) !important;
+    border-color: var(--app-accent) !important;
 }
 
 .grid-col-left {
@@ -1392,9 +1432,9 @@ const formattedPreviewNegative = computed(() =>
 }
 
 :deep(.highlight) {
-    color: var(--p-primary-400);
+    color: var(--app-accent);
     font-weight: bold;
-    background-color: color-mix(in srgb, var(--p-primary-400), transparent 85%);
+    background-color: var(--app-accent-soft);
     border-radius: 4px;
     padding: 0 4px;
 }
@@ -1528,9 +1568,9 @@ const formattedPreviewNegative = computed(() =>
 .sample-error {
     font-size: 0.68rem;
     line-height: 1.3;
-    color: var(--p-red-400);
-    background: color-mix(in srgb, var(--p-red-500), transparent 90%);
-    border: 1px solid color-mix(in srgb, var(--p-red-500), transparent 70%);
+    color: var(--app-danger);
+    background: var(--app-danger-soft);
+    border: 1px solid var(--app-danger-border);
     border-radius: 6px;
     padding: 0.25rem 0.4rem;
 }
@@ -1544,7 +1584,7 @@ const formattedPreviewNegative = computed(() =>
 
 .provider-subtitle {
     font-size: 0.7rem;
-    color: var(--p-surface-400);
+    color: var(--app-text-muted);
     line-height: 1.25;
     min-width: 0;
     white-space: nowrap;
@@ -1607,22 +1647,38 @@ const formattedPreviewNegative = computed(() =>
 }
 
 .moss-warn-text {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.3rem;
     font-size: 0.72rem;
-    color: var(--p-yellow-400);
+    color: var(--app-text);
+}
+
+.moss-warn-text i {
+    color: var(--app-danger);
+    font-size: 0.72rem;
+    margin-top: 0.12rem;
 }
 
 .moss-block-text {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.35rem;
     font-size: 0.74rem;
-    color: var(--p-red-400);
-    background: color-mix(in srgb, var(--p-red-500), transparent 90%);
-    border: 1px solid color-mix(in srgb, var(--p-red-500), transparent 70%);
+    color: var(--app-danger);
+    background: var(--app-danger-soft);
+    border: 1px solid var(--app-danger-border);
     border-radius: 6px;
     padding: 0.3rem 0.45rem;
 }
 
+.moss-block-text i {
+    margin-top: 0.1rem;
+}
+
 .moss-progress-text {
     font-size: 0.73rem;
-    color: var(--p-primary-300);
+    color: var(--app-accent);
 }
 
 .param-label {
@@ -1664,7 +1720,7 @@ const formattedPreviewNegative = computed(() =>
 }
 
 .colab-token-hint i {
-    color: var(--p-yellow-500);
+    color: var(--app-danger);
     flex-shrink: 0;
 }
 
@@ -1677,5 +1733,62 @@ const formattedPreviewNegative = computed(() =>
 .colab-token-hint:hover {
     background: var(--app-hover);
     border-color: var(--app-border-strong);
+}
+
+/* Progressive disclosure for numeric/provider parameters. */
+.advanced-settings {
+    border: 1px solid var(--app-border);
+    border-radius: 6px;
+    background: var(--app-panel);
+    min-width: 0;
+}
+
+.advanced-summary {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    padding: 0.38rem 0.55rem;
+    font-size: 0.76rem;
+    font-weight: 600;
+    color: var(--app-text-muted);
+    cursor: pointer;
+    list-style: none;
+}
+
+.advanced-summary::-webkit-details-marker {
+    display: none;
+}
+
+.advanced-summary:hover {
+    color: var(--app-text);
+}
+
+.adv-chevron {
+    font-size: 0.62rem;
+    transition: transform 0.15s ease;
+}
+
+.advanced-settings[open] .adv-chevron {
+    transform: rotate(90deg);
+}
+
+.advanced-body {
+    display: flex;
+    flex-direction: column;
+    gap: 0.38rem;
+    padding: 0.1rem 0.55rem 0.55rem;
+    min-width: 0;
+}
+
+/* Primary action stays visible while the control column scrolls. */
+.action-dock {
+    position: sticky;
+    bottom: 0;
+    z-index: 3;
+    margin: 0 -0.75rem;
+    padding: 0.45rem 0.75rem;
+    background: var(--app-sidebar);
+    border-top: 1px solid var(--app-border);
+    box-shadow: 0 -4px 10px color-mix(in srgb, var(--app-text), transparent 90%);
 }
 </style>

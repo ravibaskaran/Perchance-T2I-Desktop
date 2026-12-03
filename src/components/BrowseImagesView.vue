@@ -5,6 +5,7 @@ import { useConfirm } from 'primevue/useconfirm';
 import { useToast } from 'primevue/usetoast';
 import { useGeneratorStore, type PromptGroup, type GeneratedImage } from '../stores/generatorStore';
 import { useModelsStore } from '../stores/modelsStore';
+import { useNavigationStore } from '../stores/navigationStore';
 import {
     buildInspectionRecord,
     formatMossModeLabel,
@@ -38,15 +39,50 @@ const emit = defineEmits<{
 
 const store = useGeneratorStore();
 const modelsStore = useModelsStore();
+const nav = useNavigationStore();
 const confirm = useConfirm();
 const toast = useToast();
 
 const searchInputRef = ref<HTMLInputElement | null>(null);
 const viewMode = ref<'grid' | 'loupe'>('grid');
-const inspectorOpen = ref(true);
+
+const NARROW_QUERY = '(max-width: 1180px)';
+
+const isNarrowViewport = (): boolean => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
+    return window.matchMedia(NARROW_QUERY).matches;
+};
+
+// At 1024x720 the rail plus inspector leave too little stage, so both become bounded overlays.
+const narrow = ref(isNarrowViewport());
+const filtersOpen = ref(!narrow.value);
+const inspectorOpen = ref(!narrow.value);
 const multiSelectMode = ref(false);
 const selectedIds = ref<Set<string>>(new Set());
 const activeImageId = ref<string | null>(null);
+
+const filtersToggleRef = ref<HTMLButtonElement | null>(null);
+const inspectorToggleRef = ref<HTMLButtonElement | null>(null);
+let narrowMediaQuery: MediaQueryList | null = null;
+
+const syncNarrow = (matches: boolean) => {
+    if (matches === narrow.value) return;
+    narrow.value = matches;
+    filtersOpen.value = !matches;
+    inspectorOpen.value = !matches;
+};
+
+const onNarrowChange = (event: MediaQueryListEvent) => syncNarrow(event.matches);
+
+const closeFilters = () => {
+    filtersOpen.value = false;
+    filtersToggleRef.value?.focus();
+};
+
+const closeInspector = () => {
+    inspectorOpen.value = false;
+    inspectorToggleRef.value?.focus();
+};
 
 const searchQuery = ref('');
 const scope = ref<BrowseScope>('all');
@@ -485,9 +521,14 @@ const handleExportPng = async (rec: BrowseRecord) => {
 };
 
 const onKeyDown = (e: KeyboardEvent) => {
-    const tag = (document.activeElement as HTMLElement | null)?.tagName;
-    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
-        if (e.key === 'Escape') (document.activeElement as HTMLElement).blur();
+    // Library stays mounted while hidden, so its shortcuts must never act in another workspace.
+    if (nav.workspace !== 'library') return;
+
+    const target = e.target as HTMLElement | null;
+    const tag = target?.tagName;
+    const isEditable = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable === true;
+    if (isEditable) {
+        if (e.key === 'Escape') target?.blur();
         return;
     }
     if (e.key === '/') {
@@ -505,35 +546,53 @@ const onKeyDown = (e: KeyboardEvent) => {
         stepLoupe(-1);
     } else if (e.key === 'ArrowRight') {
         stepLoupe(1);
-    } else if (e.key === 'Escape' && viewMode.value === 'loupe') {
-        viewMode.value = 'grid';
+    } else if (e.key === 'Escape') {
+        if (viewMode.value === 'loupe') viewMode.value = 'grid';
+        else if (narrow.value && inspectorOpen.value) inspectorOpen.value = false;
+        else if (narrow.value && filtersOpen.value) filtersOpen.value = false;
     }
 };
 
 onMounted(() => {
-    if (typeof window !== 'undefined') {
-        window.addEventListener('keydown', onKeyDown);
+    if (typeof window === 'undefined') return;
+    window.addEventListener('keydown', onKeyDown);
+    if (typeof window.matchMedia === 'function') {
+        narrowMediaQuery = window.matchMedia(NARROW_QUERY);
+        syncNarrow(narrowMediaQuery.matches);
+        if (typeof narrowMediaQuery.addEventListener === 'function') {
+            narrowMediaQuery.addEventListener('change', onNarrowChange);
+        }
     }
 });
 
 onBeforeUnmount(() => {
-    if (typeof window !== 'undefined') {
-        window.removeEventListener('keydown', onKeyDown);
+    if (typeof window === 'undefined') return;
+    window.removeEventListener('keydown', onKeyDown);
+    if (narrowMediaQuery && typeof narrowMediaQuery.removeEventListener === 'function') {
+        narrowMediaQuery.removeEventListener('change', onNarrowChange);
     }
+    narrowMediaQuery = null;
 });
 </script>
 
 <template>
     <section class="browse-root" data-testid="browse-images-view">
-        <!-- Left Faceted Filter Rail -->
-        <aside class="filter-rail" aria-label="Image filters">
+        <!-- Left Faceted Filter Rail (a bounded overlay at narrow widths) -->
+        <aside v-show="filtersOpen" id="library-filters" class="filter-rail" :class="{ overlay: narrow }"
+            aria-label="Image filters">
             <div class="rail-header">
                 <div class="rail-title-row">
                     <h2>Library Filters</h2>
-                    <button v-if="hasActiveFilters" type="button" class="link-btn" @click="resetAllFilters"
-                        data-testid="browse-reset-filters">
-                        Reset all
-                    </button>
+                    <div class="rail-title-actions">
+                        <button v-if="hasActiveFilters" type="button" class="link-btn" @click="resetAllFilters"
+                            data-testid="browse-reset-filters">
+                            Reset all
+                        </button>
+                        <button v-if="narrow" type="button" class="link-btn" @click="closeFilters"
+                            aria-label="Close filters" data-testid="browse-close-filters">
+                            <i class="pi pi-times" aria-hidden="true"></i>
+                        </button>
+                    </div>
                 </div>
                 <div class="search-box">
                     <i class="pi pi-search search-icon"></i>
@@ -636,7 +695,8 @@ onBeforeUnmount(() => {
         <div class="stage">
             <div class="utility-bar">
                 <div class="utility-left">
-                    <span class="results-count tabular" data-testid="browse-results-count">
+                    <span class="results-count tabular" data-testid="browse-results-count" role="status"
+                        aria-live="polite">
                         Showing {{ filteredRecords.length }} of {{ allRecords.length }} images
                     </span>
                     <div class="pills-row">
@@ -649,6 +709,12 @@ onBeforeUnmount(() => {
                 </div>
 
                 <div class="utility-right">
+                    <button ref="filtersToggleRef" type="button" class="tool-btn" :class="{ active: filtersOpen }"
+                        :aria-expanded="filtersOpen" aria-controls="library-filters" title="Toggle Filters (F)"
+                        data-testid="browse-filters-btn" @click="filtersOpen = !filtersOpen">
+                        <i class="pi pi-filter" aria-hidden="true"></i> Filters
+                    </button>
+
                     <div class="segmented">
                         <button type="button" class="seg-btn" :class="{ active: viewMode === 'grid' }"
                             @click="viewMode = 'grid'" data-testid="browse-grid-btn">
@@ -671,9 +737,10 @@ onBeforeUnmount(() => {
                         {{ multiSelectMode ? 'Done Selecting' : 'Multi-Select' }}
                     </button>
 
-                    <button type="button" class="tool-btn" :class="{ active: inspectorOpen }"
+                    <button ref="inspectorToggleRef" type="button" class="tool-btn" :class="{ active: inspectorOpen }"
+                        :aria-expanded="inspectorOpen" aria-controls="library-inspector"
                         @click="inspectorOpen = !inspectorOpen" title="Toggle Inspector (I)">
-                        <i class="pi pi-info-circle"></i> Inspector
+                        <i class="pi pi-info-circle" aria-hidden="true"></i> Inspector
                     </button>
                 </div>
             </div>
@@ -729,9 +796,14 @@ onBeforeUnmount(() => {
                                             <span>Failed Run</span>
                                             <small>{{ rec.image.errorMessage || 'Generation interrupted' }}</small>
                                         </div>
-                                        <div v-else-if="!rec.image.path" class="failed-tile">
-                                            <i class="pi pi-spinner pi-spin"></i>
-                                            <span>Loading...</span>
+                                        <div v-else-if="rec.image.status === 'pending'" class="failed-tile">
+                                            <i class="pi pi-spinner pi-spin" aria-hidden="true"></i>
+                                            <span>Generating...</span>
+                                        </div>
+                                        <div v-else-if="!rec.image.path" class="failed-tile unavailable-tile">
+                                            <i class="pi pi-image" aria-hidden="true"></i>
+                                            <span>Image unavailable</span>
+                                            <small>The cached file is missing. Delete this entry to tidy the library.</small>
                                         </div>
                                         <img v-else :src="rec.image.path" :alt="rec.inspected.displayPrompt"
                                             loading="lazy" />
@@ -761,8 +833,8 @@ onBeforeUnmount(() => {
                                             :aria-label="rec.image.likes > 0 ? 'Remove image from favorites' : 'Add image to favorites'"
                                             :aria-pressed="rec.image.likes > 0"
                                             @click.stop="store.toggleFavoriteImage(rec.id)">
-                                            <i class="pi pi-heart-fill"
-                                                :style="{ color: rec.image.likes > 0 ? '#f43f5e' : '#ffffff' }"></i>
+                                            <i class="pi pi-heart-fill" :class="{ 'is-liked': rec.image.likes > 0 }"
+                                                aria-hidden="true"></i>
                                             <span v-if="rec.image.likes > 0" class="tabular">{{ rec.image.likes }}</span>
                                         </button>
                                     </div>
@@ -817,8 +889,9 @@ onBeforeUnmount(() => {
             </div>
         </div>
 
-        <!-- Right Metadata Inspector Drawer -->
-        <aside v-if="inspectorOpen" class="inspector-drawer" aria-label="Image inspector">
+        <!-- Right Metadata Inspector Drawer (a bounded overlay at narrow widths) -->
+        <aside v-if="inspectorOpen" id="library-inspector" class="inspector-drawer" :class="{ overlay: narrow }"
+            aria-label="Image inspector">
             <template v-if="activeRecord">
                 <div class="inspector-scroll">
                     <div class="insp-header">
@@ -829,6 +902,10 @@ onBeforeUnmount(() => {
                         <span class="origin-pill" :class="{ current: activeRecord.isCurrentSession }">
                             {{ activeRecord.isCurrentSession ? 'This session' : 'Prior session' }}
                         </span>
+                        <button v-if="narrow" type="button" class="mini-btn insp-close" @click="closeInspector"
+                            aria-label="Close inspector" data-testid="browse-inspector-close">
+                            <i class="pi pi-times" aria-hidden="true"></i>
+                        </button>
                     </div>
 
                     <div class="insp-preview">
@@ -936,7 +1013,7 @@ onBeforeUnmount(() => {
                     </div>
                 </div>
             </template>
-            <div v-else class="insp-empty muted">Select an image to inspect its metadata.</div>
+            <div v-else class="insp-empty muted" role="status">Select an image to inspect its metadata.</div>
         </aside>
     </section>
 </template>
@@ -948,6 +1025,7 @@ onBeforeUnmount(() => {
     min-height: 0;
     min-width: 0;
     overflow: hidden;
+    position: relative;
     background: var(--app-bg);
     color: var(--app-text);
 }
@@ -985,6 +1063,13 @@ onBeforeUnmount(() => {
     display: flex;
     align-items: center;
     justify-content: space-between;
+    gap: 0.5rem;
+}
+
+.rail-title-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
 }
 
 .rail-title-row h2 {
@@ -1287,7 +1372,7 @@ onBeforeUnmount(() => {
 .seg-btn.active {
     background: var(--app-card);
     color: var(--app-text);
-    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+    box-shadow: 0 1px 2px color-mix(in srgb, var(--app-text), transparent 88%);
 }
 
 .seg-btn:disabled {
@@ -1479,6 +1564,14 @@ onBeforeUnmount(() => {
     overflow: hidden;
 }
 
+.unavailable-tile {
+    color: var(--app-text-muted);
+}
+
+.unavailable-tile i {
+    font-size: 1.1rem;
+}
+
 .tile-overlay {
     position: absolute;
     inset: 0 0 auto 0;
@@ -1487,7 +1580,7 @@ onBeforeUnmount(() => {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    background: linear-gradient(to bottom, rgba(0, 0, 0, 0.58), transparent);
+    background: linear-gradient(to bottom, var(--app-overlay-bg), transparent);
     opacity: 0;
     pointer-events: none;
     transition: opacity 0.15s ease;
@@ -1511,9 +1604,9 @@ onBeforeUnmount(() => {
     height: 24px;
     padding: 0 5px;
     border-radius: 5px;
-    border: 1px solid rgba(255, 255, 255, 0.28);
-    background: rgba(0, 0, 0, 0.58);
-    color: #ffffff;
+    border: 1px solid color-mix(in srgb, var(--app-overlay-text), transparent 70%);
+    background: var(--app-overlay-bg);
+    color: var(--app-overlay-text);
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -1523,15 +1616,23 @@ onBeforeUnmount(() => {
 }
 
 .overlay-btn:focus-visible {
-    outline: 2px solid #ffffff;
+    outline: 2px solid var(--app-overlay-text);
     outline-offset: 2px;
-    box-shadow: 0 0 0 4px rgba(0, 0, 0, 0.78);
+    box-shadow: 0 0 0 4px var(--app-overlay-bg);
 }
 
 .overlay-btn.checked {
     background: var(--app-accent);
     border-color: var(--app-accent);
     color: var(--app-accent-fg);
+}
+
+.overlay-btn .pi-heart-fill {
+    color: var(--app-overlay-text);
+}
+
+.overlay-btn .pi-heart-fill.is-liked {
+    color: var(--app-danger);
 }
 
 .session-badge {
@@ -1542,9 +1643,10 @@ onBeforeUnmount(() => {
     border-radius: 4px;
     font-size: 0.65rem;
     font-weight: 600;
-    background: rgba(0, 0, 0, 0.72);
-    color: #6ee7b7;
-    border: 1px solid rgba(16, 185, 129, 0.4);
+    background: var(--app-overlay-bg);
+    color: var(--app-overlay-text);
+    border: 1px solid var(--app-accent-border);
+    box-shadow: 0 1px 3px color-mix(in srgb, var(--app-text), transparent 85%);
 }
 
 .tile-meta {
@@ -1820,6 +1922,10 @@ onBeforeUnmount(() => {
     gap: 0.5rem;
 }
 
+.insp-close {
+    flex-shrink: 0;
+}
+
 .insp-title {
     font-size: 0.84rem;
     font-weight: 600;
@@ -1965,5 +2071,29 @@ onBeforeUnmount(() => {
     padding: 3rem 1rem;
     text-align: center;
     font-size: 0.78rem;
+}
+
+/* Narrow widths: rail and inspector become bounded overlays so the stage keeps usable width. */
+@media (max-width: 1180px) {
+    .filter-rail.overlay,
+    .inspector-drawer.overlay {
+        position: absolute;
+        top: 0;
+        bottom: 0;
+        z-index: 20;
+        box-shadow: 0 8px 24px color-mix(in srgb, var(--app-text), transparent 80%);
+    }
+
+    .filter-rail.overlay {
+        left: 0;
+        width: min(17rem, 88%);
+        border-right: 1px solid var(--app-border-strong);
+    }
+
+    .inspector-drawer.overlay {
+        right: 0;
+        width: min(21rem, 88%);
+        border-left: 1px solid var(--app-border-strong);
+    }
 }
 </style>
