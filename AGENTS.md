@@ -38,7 +38,7 @@ Repo: `E:\tmp\perchance-t2i-desktop-fork` (`v2.0.2`, Windows 11). Direct user in
 
 ## Portable Windows Release
 
-- Produce a portable folder under `release-portable/`, optionally distributed as a ZIP. Do not build MSI or NSIS setup installers.
+- After significant code changes, always build and smoke-test an updated portable folder under `release-portable/` (optionally distributed as a ZIP), then clean up temporary build folders/caches and sync local with GitHub (`origin/master`). Do not build MSI or NSIS setup installers.
 - Include the application and the minimum verified runtime resources needed by its features, including Real-ESRGAN resources and the Colab bridge.
 - Do not package credentials, model downloads, generated images, user data, development virtual environments, or machine-specific OAuth state.
 - Preserve WebView2 and Python/bridge prerequisite checks. Provide actionable errors and a README covering dependencies, setup, Google sign-in, and credential setup.
@@ -48,6 +48,7 @@ Repo: `E:\tmp\perchance-t2i-desktop-fork` (`v2.0.2`, Windows 11). Direct user in
 
 ## Cleanup & Git Sync
 
+- After significant code changes, delete task-created temporary build/test/cache folders (without removing user files or existing releases), commit reviewed changes, and sync `master` with `origin/master`. Ask first before deleting unclear/user paths or rewriting history.
 - Do not remove or restore user files without approval. Identify exact generated cleanup targets and preserve tracked changes.
 - Check for stray app, bridge and build processes without terminating user work.
-- Review the diff and tests before committing. Ask before pushing or otherwise changing GitHub.
+- Review the diff and tests before committing and pushing to GitHub.
