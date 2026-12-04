@@ -13,6 +13,10 @@ export interface GenerateImageOptions {
         prompt: string;
         negative: string;
     };
+    colabV2Override?: {
+        modelId: string;
+        params: Record<string, unknown>;
+    };
 }
 
 export interface ResolvedPromptStrings {
@@ -809,6 +813,28 @@ export const generateImage = async (
     const modelName = modelsStore.getModelName(config.model);
 
     try {
+        if (options?.colabV2Override && customModel) {
+            const url = customModel.url.trim();
+            const headers = parseHeaders(customModel.headers || '', {});
+            if (!Object.keys(headers).some((k) => k.toLowerCase() === 'content-type')) {
+                headers['Content-Type'] = 'application/json';
+            }
+            const body = JSON.stringify({
+                model_id: options.colabV2Override.modelId,
+                params: options.colabV2Override.params,
+            });
+            const res = await performHttpRequest({ url, method: 'POST', headers, body });
+            if (!res.ok) {
+                const msg = extractErrorFromBody(res, customModel.errorField);
+                throw Object.assign(new Error(msg), { httpStatus: res.status });
+            }
+            const parsed = JSON.parse(res.bodyText || '{}');
+            const extracted = extractFieldByPath(parsed, customModel.imageField, ['b64_json', 'data[0].b64_json']);
+            if (typeof extracted !== 'string' || !extracted.trim()) {
+                throw new Error('Colab v2 response did not include an image payload.');
+            }
+            return await resolveImageValueToBlob(extracted);
+        }
         if (customModel) {
             return await generateWithCustomModel(
                 customModel,

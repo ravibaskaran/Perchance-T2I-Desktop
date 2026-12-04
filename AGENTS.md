@@ -8,7 +8,7 @@ Repo: `E:\tmp\perchance-t2i-desktop-fork` (`v2.0.2`, Windows 11). Direct user in
 - **Frontend**: Vue 3 + TypeScript + Pinia + PrimeVue 4 (`src/`).
 - **Secrets**: Provider tokens (`hf`, `pollinations`, `freellm`, `civitai`) live only in Windows Credential Manager via `keyring`. Never persist tokens in `localStorage`, configs, snapshots, portable packages, or logs.
 - **Providers** (`provider`: `proxy` | `pollinations` | `freellm` | `moss`):
-  - `proxy`: Built-in worker, custom HTTP endpoints, and the Diffusers Colab bridge in `colabimageapi/pepper0_colab_api.py` (`:2504`). Serialize Colab calls via `runWithColabLock`.
+  - `proxy`: Built-in worker, custom HTTP endpoints, and the multi-model Colab registry (`colabimageapi/colab_registry.py`, `moss_colab_adapter.py`, `pepper0_colab_api.py` `:2504`: `colab-pepper0-janku` + `colab-moss-image`). Run models on Colab only, never locally. Serialize Colab operations via `runWithColabLock`, enforce ownership/busy guards (`409`) and Free-Tier Notebook Handoff compliance (`403` pre-flight, Path B1), default to lazy NVMe caching with eager preload fallback, and allow L2-safe `.safetensors` LoRA filenames only.
   - `pollinations`: Authenticated image client.
   - `freellm`: Image generation and media sync.
   - `moss`: Gradio image generation profiles.

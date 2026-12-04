@@ -10,8 +10,21 @@ import {
     useModelsStore,
     isColabLocalUrl,
     COLAB_PEPPER0_MODEL_ID,
+    COLAB_MOSS_MODEL_ID,
     LEGACY_COLAB_MODEL_IDS,
 } from './modelsStore';
+import {
+    buildColabNotebookHandoff,
+    getDefaultColabModelParams,
+    isRegisteredColabModelId,
+    normalizeMossLoraFilename,
+    type ColabHandoffBundle,
+    type ColabModelParams,
+    type ColabMossSampler,
+    type ColabMossScheduler,
+    type ColabMossVariant,
+} from '../utils/colabRegistry';
+import { entriesToInspectedRecord, readPngTextChunks } from '../utils/pngMetadata';
 import { useMossStore } from './mossStore';
 import { usePollinationsStore } from './pollinationsStore';
 import { useFreellmStore } from './freellmStore';
@@ -47,6 +60,12 @@ export interface GeneratorConfig {
     steps?: number;
     loraStrength?: number;
     autoTrigger?: boolean;
+    mossVariant?: ColabMossVariant;
+    samplerName?: ColabMossSampler;
+    scheduler?: ColabMossScheduler;
+    enableSlg?: boolean;
+    loraFilename?: string;
+    workflowMode?: 't2i' | 'edit';
 }
 
 export interface GeneratedImage {
@@ -111,6 +130,14 @@ export function getModelSampleImageCapability(
     };
 
     const provider = config.provider || 'proxy';
+    if (provider === 'proxy' && config.model === COLAB_MOSS_MODEL_ID) {
+        return {
+            supported: true,
+            maxReferenceImages: 1,
+            provider: 'proxy',
+            modelId: COLAB_MOSS_MODEL_ID,
+        };
+    }
     if (provider === 'pollinations') {
         if (!pollinationsStore?.supportsImageInput) return unsupported;
         return {
@@ -249,6 +276,16 @@ function getConfigHash(config: Partial<PromptGroupConfig>): string {
         steps: provider === 'moss' || provider === 'proxy' ? steps : undefined,
         loraStrength: provider === 'proxy' ? loraStrength : undefined,
         autoTrigger: provider === 'proxy' ? autoTrigger : undefined,
+        ...(provider === 'proxy' && config.model === COLAB_MOSS_MODEL_ID
+            ? {
+                  colabVariant: (config as PromptGroupConfig & { mossVariant?: ColabMossVariant }).mossVariant,
+                  samplerName: (config as PromptGroupConfig & { samplerName?: string }).samplerName,
+                  scheduler: (config as PromptGroupConfig & { scheduler?: string }).scheduler,
+                  enableSlg: (config as PromptGroupConfig & { enableSlg?: boolean }).enableSlg,
+                  loraFilename: (config as PromptGroupConfig & { loraFilename?: string }).loraFilename,
+                  workflowMode: (config as PromptGroupConfig & { workflowMode?: 't2i' | 'edit' }).workflowMode,
+              }
+            : {}),
         scratchpadPositive,
         scratchpadNegative,
         scratchpadPlacement,
@@ -280,7 +317,17 @@ export const useGeneratorStore = defineStore('generator', {
             steps: 30,
             loraStrength: 0.7,
             autoTrigger: true,
+            mossVariant: 'sft',
+            samplerName: 'euler',
+            scheduler: 'simple',
+            enableSlg: true,
+            loraFilename: 'None',
         } as GeneratorConfig,
+        colabModelSettings: {
+            [COLAB_PEPPER0_MODEL_ID]: getDefaultColabModelParams(COLAB_PEPPER0_MODEL_ID),
+            [COLAB_MOSS_MODEL_ID]: getDefaultColabModelParams(COLAB_MOSS_MODEL_ID),
+        } as Record<string, ColabModelParams>,
+        lastColabHandoff: null as ColabHandoffBundle | null,
         promptGroups: [] as PromptGroup[],
         selectedGroup: null as PromptGroup | null,
         selectedImage: null as GeneratedImage | null,
@@ -333,6 +380,205 @@ export const useGeneratorStore = defineStore('generator', {
 
         updateConfig(newConfig: Partial<GeneratorConfig>) {
             this.config = { ...this.config, ...newConfig };
+        },
+
+        saveColabModelSettings(modelId: string) {
+            if (!isRegisteredColabModelId(modelId)) return;
+            const defaults = getDefaultColabModelParams(modelId);
+            this.colabModelSettings[modelId] = {
+                guidanceScale: Number.isFinite(this.config.guidanceScale) ? this.config.guidanceScale : defaults.guidanceScale,
+                steps: typeof this.config.steps === 'number' && Number.isFinite(this.config.steps) ? this.config.steps : defaults.steps,
+                width: Number.isFinite(this.config.width) ? this.config.width : defaults.width,
+                height: Number.isFinite(this.config.height) ? this.config.height : defaults.height,
+                loraStrength:
+                    typeof this.config.loraStrength === 'number' && Number.isFinite(this.config.loraStrength)
+                        ? this.config.loraStrength
+                        : defaults.loraStrength,
+                autoTrigger: typeof this.config.autoTrigger === 'boolean' ? this.config.autoTrigger : defaults.autoTrigger,
+                mossVariant: this.config.mossVariant ?? defaults.mossVariant,
+                samplerName: this.config.samplerName ?? defaults.samplerName,
+                scheduler: this.config.scheduler ?? defaults.scheduler,
+                enableSlg: typeof this.config.enableSlg === 'boolean' ? this.config.enableSlg : defaults.enableSlg,
+                mossLoraFilename: this.config.loraFilename ?? defaults.mossLoraFilename,
+            };
+        },
+
+        selectProxyModel(nextModelId: string, options?: { resetToDefaults?: boolean }) {
+            const prevModelId = this.config.model;
+            if (isRegisteredColabModelId(prevModelId) && prevModelId !== nextModelId) {
+                this.saveColabModelSettings(prevModelId);
+            }
+            this.config.model = nextModelId;
+            if (!isRegisteredColabModelId(nextModelId)) return;
+
+            const saved = options?.resetToDefaults
+                ? getDefaultColabModelParams(nextModelId)
+                : (this.colabModelSettings[nextModelId] ?? getDefaultColabModelParams(nextModelId));
+
+            // Preserve prompt, negative, artStyle, language, and scratchpad while applying model-specific params.
+            this.updateConfig({
+                model: nextModelId,
+                guidanceScale: saved.guidanceScale,
+                steps: saved.steps,
+                width: saved.width,
+                height: saved.height,
+                loraStrength: saved.loraStrength,
+                autoTrigger: saved.autoTrigger,
+                mossVariant: saved.mossVariant,
+                samplerName: saved.samplerName,
+                scheduler: saved.scheduler,
+                enableSlg: saved.enableSlg,
+                loraFilename: saved.mossLoraFilename,
+            });
+            const modelsStore = useModelsStore();
+            modelsStore.colabActiveModelId = nextModelId;
+        },
+
+        async prepareColabHandoff(): Promise<ColabHandoffBundle> {
+            const scratchpadStore = useScratchpadStore();
+            const frozenScratchpad: FrozenScratchpad = {
+                positiveText: scratchpadStore.activePositiveText,
+                negativeText: scratchpadStore.activeNegativeText,
+                positiveEnabled: scratchpadStore.positiveEnabled,
+                negativeEnabled: scratchpadStore.negativeEnabled,
+                placement: scratchpadStore.placement,
+            };
+            const translation = await translateForGeneration(this.config, frozenScratchpad);
+            const apiConfig: GeneratorConfig = {
+                ...this.config,
+                prompt: translation.prompt,
+                negative: translation.negative,
+            };
+            const resolvedStrings = resolvePromptStrings(apiConfig, translation.scratchpad);
+            const hasRef =
+                this.config.model === COLAB_MOSS_MODEL_ID && this.sampleFolderFiles.length > 0;
+            const loraCheck = normalizeMossLoraFilename(this.config.loraFilename);
+
+            const bundle = buildColabNotebookHandoff({
+                modelId: this.config.model,
+                prompt: resolvedStrings.prompt,
+                negativePrompt: resolvedStrings.negative,
+                width: this.config.width,
+                height: this.config.height,
+                steps: this.config.steps ?? 30,
+                cfg: this.config.guidanceScale,
+                seed: this.config.useSeed ? this.config.seed : -1,
+                loraStrength: this.config.loraStrength ?? (this.config.model === COLAB_MOSS_MODEL_ID ? 1.0 : 0.7),
+                autoTrigger: this.config.autoTrigger ?? true,
+                variant: this.config.mossVariant ?? 'sft',
+                samplerName: this.config.samplerName ?? 'euler',
+                scheduler: this.config.scheduler ?? (hasRef ? 'normal' : 'simple'),
+                enableSlg: hasRef ? false : (this.config.enableSlg ?? true),
+                loraFilename: loraCheck.valid ? loraCheck.normalized : 'None',
+                referenceFileName: hasRef ? this.sampleFolderFiles[0].fileName : undefined,
+            });
+            this.lastColabHandoff = bundle;
+            return bundle;
+        },
+
+        async importColabImages(
+            entries: Array<{ fileName: string; mimeType?: string; bytes: Uint8Array }>
+        ): Promise<number> {
+            if (!entries.length) return 0;
+            const modelsStore = useModelsStore();
+            const scratchpadStore = useScratchpadStore();
+            const frozenScratchpad: FrozenScratchpad = {
+                positiveText: scratchpadStore.activePositiveText,
+                negativeText: scratchpadStore.activeNegativeText,
+                positiveEnabled: scratchpadStore.positiveEnabled,
+                negativeEnabled: scratchpadStore.negativeEnabled,
+                placement: scratchpadStore.placement,
+            };
+            const targetModelId = isRegisteredColabModelId(this.config.model)
+                ? this.config.model
+                : COLAB_MOSS_MODEL_ID;
+            const isMossColab = targetModelId === COLAB_MOSS_MODEL_ID;
+            const hasRef = isMossColab && this.sampleFolderFiles.length > 0;
+
+            const group = this.findOrCreateGroup({
+                ...this.config,
+                provider: 'proxy',
+                model: targetModelId,
+                ...scratchpadRequestedFields(frozenScratchpad),
+            });
+            this.selectedGroup = group;
+
+            let imported = 0;
+            for (const entry of entries) {
+                const mime = entry.mimeType || 'image/png';
+                let parsedSeed = this.config.useSeed ? this.config.seed : -1;
+                if (mime === 'image/png') {
+                    try {
+                        const chunks = readPngTextChunks(entry.bytes);
+                        const rec = entriesToInspectedRecord(chunks, entry.fileName);
+                        if (typeof rec?.seed === 'number' && rec.seed >= 0) {
+                            parsedSeed = rec.seed;
+                        }
+                    } catch {
+                        // PNG may not contain Perchance/MOSS text chunks when downloaded directly from Colab.
+                    }
+                }
+                const imgId = crypto.randomUUID();
+                const blobBytes = new Uint8Array(entry.bytes.byteLength);
+                blobBytes.set(entry.bytes);
+                const blob = new Blob([blobBytes], { type: mime });
+                await saveToCache(imgId, blob);
+                const objectUrl = URL.createObjectURL(blob);
+                const resolved = resolvePromptStrings(this.config, frozenScratchpad);
+                const snapshot: GenerationSnapshot = {
+                    version: 1,
+                    provider: 'proxy',
+                    modelId: targetModelId,
+                    modelName: modelsStore.getModelName(targetModelId),
+                    endpointLabel: 'Colab Notebook (Browser)',
+                    requested: {
+                        prompt: this.config.prompt,
+                        negative: this.config.negative,
+                        artStyle: this.config.artStyle,
+                        language: this.config.language,
+                        guidanceScale: this.config.guidanceScale,
+                        width: this.config.width,
+                        height: this.config.height,
+                        useSeed: parsedSeed >= 0,
+                        requestedSeed: parsedSeed,
+                        count: 1,
+                        steps: this.config.steps,
+                        loraStrength: this.config.loraStrength,
+                        ...(targetModelId === COLAB_PEPPER0_MODEL_ID ? { autoTrigger: this.config.autoTrigger } : {}),
+                        ...(isMossColab
+                            ? {
+                                  colabVariant: this.config.mossVariant ?? 'sft',
+                                  samplerName: this.config.samplerName ?? 'euler',
+                                  scheduler: this.config.scheduler ?? (hasRef ? 'normal' : 'simple'),
+                                  enableSlg: hasRef ? false : (this.config.enableSlg ?? true),
+                                  loraFilename: this.config.loraFilename ?? 'None',
+                                  workflowMode: hasRef ? 'edit' : 't2i',
+                              }
+                            : {}),
+                        ...scratchpadRequestedFields(frozenScratchpad),
+                    },
+                    resolved: {
+                        prompt: resolved.prompt,
+                        negative: resolved.negative,
+                        effectiveGuidanceScale: this.config.guidanceScale,
+                        effectiveSteps: this.config.steps,
+                    },
+                    capturedAt: new Date().toISOString(),
+                };
+                this.addImageToGroup(group.id, {
+                    id: imgId,
+                    seed: parsedSeed,
+                    seedSource: parsedSeed >= 0 ? 'server' : 'unknown',
+                    path: objectUrl,
+                    createdAt: new Date(),
+                    status: 'completed',
+                    likes: 0,
+                    format: mime.includes('webp') ? 'webp' : mime.includes('jpeg') || mime.includes('jpg') ? 'jpg' : 'png',
+                    snapshot,
+                });
+                imported += 1;
+            }
+            return imported;
         },
 
         async loadSampleFolder(folderPath: string) {
@@ -599,6 +845,17 @@ export const useGeneratorStore = defineStore('generator', {
             this.config.steps ??= 30;
             this.config.loraStrength ??= 0.7;
             this.config.autoTrigger ??= true;
+            this.config.mossVariant ??= 'sft';
+            this.config.samplerName ??= 'euler';
+            this.config.scheduler ??= 'simple';
+            this.config.enableSlg ??= true;
+            this.config.loraFilename ??= 'None';
+            if (!this.colabModelSettings[COLAB_PEPPER0_MODEL_ID]) {
+                this.colabModelSettings[COLAB_PEPPER0_MODEL_ID] = getDefaultColabModelParams(COLAB_PEPPER0_MODEL_ID);
+            }
+            if (!this.colabModelSettings[COLAB_MOSS_MODEL_ID]) {
+                this.colabModelSettings[COLAB_MOSS_MODEL_ID] = getDefaultColabModelParams(COLAB_MOSS_MODEL_ID);
+            }
             this.promptGroups.forEach(g => {
                 if (!g.config.provider) {
                     g.config.provider = 'proxy';
@@ -684,12 +941,25 @@ export const useGeneratorStore = defineStore('generator', {
                 const modelName = modelsStore.getModelName(frozenDraft.model);
                 const endpointLabel = getEndpointLabel(frozenDraft.model);
                 const cfgMultiplier = customModel?.cfgMultiplier ?? 1;
+                const isMossColab = Boolean(customModel && customModel.id === COLAB_MOSS_MODEL_ID);
                 const isPepper0Colab = Boolean(
-                    customModel && (customModel.id === COLAB_PEPPER0_MODEL_ID || isColabLocalUrl(customModel.url))
+                    customModel && !isMossColab && (customModel.id === COLAB_PEPPER0_MODEL_ID || isColabLocalUrl(customModel.url))
                 );
-                const usesSteps = isPepper0Colab || Boolean(customModel?.payload && /\{steps\}/i.test(customModel.payload));
+                const isAnyColab = isPepper0Colab || isMossColab;
+
+                if (isAnyColab) {
+                    this.saveColabModelSettings(frozenDraft.model);
+                    if (modelsStore.colabEligibility?.headlessPermitted === false) {
+                        await this.prepareColabHandoff();
+                        throw new Error(
+                            'Colab Free Tier uses browser Notebook Handoff (no headless bypass). Parameter block prepared below; run it in Colab and click Import PNG.'
+                        );
+                    }
+                }
+
+                const usesSteps = isAnyColab || Boolean(customModel?.payload && /\{steps\}/i.test(customModel.payload));
                 const usesLoraStrength =
-                    isPepper0Colab || Boolean(customModel?.payload && /\{lora_strength\}/i.test(customModel.payload));
+                    isAnyColab || Boolean(customModel?.payload && /\{lora_strength\}/i.test(customModel.payload));
                 const usesAutoTrigger =
                     isPepper0Colab || Boolean(customModel?.payload && /\{auto_trigger\}/i.test(customModel.payload));
                 const effectiveSteps =
@@ -704,6 +974,9 @@ export const useGeneratorStore = defineStore('generator', {
                     usesAutoTrigger && typeof frozenDraft.autoTrigger === 'boolean'
                         ? frozenDraft.autoTrigger
                         : undefined;
+                const mossSampleCapability = isMossColab
+                    ? getModelSampleImageCapability({ provider: 'proxy', model: COLAB_MOSS_MODEL_ID })
+                    : null;
 
                 // Translate prompt if Vietnamese
                 const translation = await translateForGeneration(frozenDraft, frozenScratchpad);
@@ -723,6 +996,16 @@ export const useGeneratorStore = defineStore('generator', {
                     steps: effectiveSteps,
                     loraStrength: effectiveLoraStrength,
                     autoTrigger: effectiveAutoTrigger,
+                    ...(isMossColab
+                        ? {
+                              mossVariant: frozenDraft.mossVariant ?? 'sft',
+                              samplerName: frozenDraft.samplerName ?? 'euler',
+                              scheduler: frozenDraft.scheduler ?? (frozenSample.files.length > 0 ? 'normal' : 'simple'),
+                              enableSlg: frozenSample.files.length > 0 ? false : (frozenDraft.enableSlg ?? true),
+                              loraFilename: frozenDraft.loraFilename ?? 'None',
+                              workflowMode: frozenSample.files.length > 0 ? 'edit' : 't2i',
+                          }
+                        : {}),
                     ...scratchpadRequestedFields(frozenScratchpad),
                 });
                 run.group = group;
@@ -738,6 +1021,11 @@ export const useGeneratorStore = defineStore('generator', {
                     const perImageConfig: GeneratorConfig = { ...apiConfig, seed };
                     // Resolve style once per image (captures choose(...) randomness deterministically)
                     const resolvedStrings = resolvePromptStrings(perImageConfig, translation.scratchpad);
+                    const selectedSamples =
+                        mossSampleCapability?.supported && frozenSample.files.length > 0
+                            ? selectSampleFilesForBatchItem(frozenSample.files, i, 1, 'round-robin')
+                            : [];
+                    const isMossEdit = isMossColab && selectedSamples.length > 0;
 
                     const snapshot: GenerationSnapshot = {
                         version: 1,
@@ -759,6 +1047,22 @@ export const useGeneratorStore = defineStore('generator', {
                             ...(effectiveSteps !== undefined ? { steps: effectiveSteps } : {}),
                             ...(effectiveLoraStrength !== undefined ? { loraStrength: effectiveLoraStrength } : {}),
                             ...(effectiveAutoTrigger !== undefined ? { autoTrigger: effectiveAutoTrigger } : {}),
+                            ...(isMossColab
+                                ? {
+                                      colabVariant: frozenDraft.mossVariant ?? 'sft',
+                                      samplerName: frozenDraft.samplerName ?? 'euler',
+                                      scheduler: frozenDraft.scheduler ?? (isMossEdit ? 'normal' : 'simple'),
+                                      enableSlg: isMossEdit ? false : (frozenDraft.enableSlg ?? true),
+                                      loraFilename: frozenDraft.loraFilename ?? 'None',
+                                      workflowMode: isMossEdit ? 'edit' : 't2i',
+                                      ...(selectedSamples.length > 0
+                                          ? {
+                                                sampleFolderPath: frozenSample.folderPath,
+                                                sampleFileNames: selectedSamples.map((e) => e.fileName),
+                                            }
+                                          : {}),
+                                  }
+                                : {}),
                             ...scratchpadRequestedFields(frozenScratchpad),
                         },
                         resolved: {
@@ -788,11 +1092,41 @@ export const useGeneratorStore = defineStore('generator', {
                     tasks.push(async () => {
                         if (!isActiveGenerationRun(this, run)) return;
                         try {
+                            let colabV2Override: { modelId: string; params: Record<string, unknown> } | undefined;
+                            if (isMossColab) {
+                                const refBase64 =
+                                    selectedSamples.length > 0 ? await resolveSampleBase64(selectedSamples[0]) : undefined;
+                                if (!isActiveGenerationRun(this, run)) return;
+                                const loraCheck = normalizeMossLoraFilename(frozenDraft.loraFilename);
+                                colabV2Override = {
+                                    modelId: COLAB_MOSS_MODEL_ID,
+                                    params: {
+                                        prompt: resolvedStrings.prompt,
+                                        negative_prompt: resolvedStrings.negative,
+                                        variant: frozenDraft.mossVariant ?? 'sft',
+                                        workflow: refBase64 ? 'edit' : 't2i',
+                                        width: frozenDraft.width,
+                                        height: frozenDraft.height,
+                                        steps: frozenDraft.steps ?? 30,
+                                        cfg: frozenDraft.guidanceScale,
+                                        seed,
+                                        sampler_name: frozenDraft.samplerName ?? 'euler',
+                                        scheduler: frozenDraft.scheduler ?? (refBase64 ? 'normal' : 'simple'),
+                                        enable_slg: refBase64 ? false : (frozenDraft.enableSlg ?? true),
+                                        lora_filename: loraCheck.valid && loraCheck.normalized !== 'None' ? loraCheck.normalized : null,
+                                        lora_strength: frozenDraft.loraStrength ?? 1.0,
+                                        ...(refBase64 ? { reference_image_base64: refBase64 } : {}),
+                                        response_format: 'b64_json',
+                                    },
+                                };
+                            }
+
                             let blob: Blob;
                             try {
                                 blob = await generateImage(perImageConfig, {
                                     throwOnError: true,
                                     preResolved: resolvedStrings,
+                                    ...(colabV2Override ? { colabV2Override } : {}),
                                 });
                             } catch (firstErr) {
                                 if (!isActiveGenerationRun(this, run)) return;
@@ -1390,6 +1724,13 @@ export const useGeneratorStore = defineStore('generator', {
                 }
                 return cancelled || true;
             }
+            if (run.provider === 'proxy' && isRegisteredColabModelId(this.config.model)) {
+                const modelsStore = useModelsStore();
+                if (modelsStore.colabExecutionMode === 'eligible_bridge') {
+                    const res = await modelsStore.cancelColabJob();
+                    cancelled = res.cancelled;
+                }
+            }
             // Other providers do not expose an abort signal; invalidate their client-side results instead.
             if (activeGenerationRuns.get(this) === run) {
                 activeGenerationRuns.delete(this);
@@ -1465,6 +1806,11 @@ export const useGeneratorStore = defineStore('generator', {
                 if (typeof record.steps === 'number') updates.steps = record.steps;
                 if (typeof record.loraStrength === 'number') updates.loraStrength = record.loraStrength;
                 if (typeof record.autoTrigger === 'boolean') updates.autoTrigger = record.autoTrigger;
+                if (record.colabVariant) updates.mossVariant = record.colabVariant;
+                if (record.samplerName) updates.samplerName = record.samplerName as ColabMossSampler;
+                if (record.scheduler) updates.scheduler = record.scheduler as ColabMossScheduler;
+                if (typeof record.enableSlg === 'boolean') updates.enableSlg = record.enableSlg;
+                if (record.loraFilename !== undefined) updates.loraFilename = record.loraFilename;
                 if (typeof record.width === 'number') updates.width = record.width;
                 if (typeof record.height === 'number') updates.height = record.height;
                 if (typeof record.seed === 'number' && record.seed >= 0) {
@@ -1476,6 +1822,9 @@ export const useGeneratorStore = defineStore('generator', {
                 }
             }
             this.config = { ...this.config, ...updates };
+            if ((this.config.provider || 'proxy') === 'proxy' && isRegisteredColabModelId(this.config.model)) {
+                this.saveColabModelSettings(this.config.model);
+            }
         },
 
         restore(group: PromptGroup, image?: GeneratedImage) {

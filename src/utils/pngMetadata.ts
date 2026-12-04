@@ -1,4 +1,5 @@
 import type { GeneratedImage } from '../stores/generatorStore';
+import { COLAB_MOSS_MODEL_ID } from './colabRegistry';
 import {
     formatProviderLabel,
     normalizeMossMode,
@@ -292,6 +293,24 @@ export function buildMetadataEntriesFromSnapshot(
     if (typeof snapshot.requested.autoTrigger === 'boolean') {
         entries.push(['Perchance_AutoTrigger', String(snapshot.requested.autoTrigger)]);
     }
+    if (snapshot.requested.colabVariant) {
+        entries.push(['Perchance_Variant', snapshot.requested.colabVariant]);
+    }
+    if (snapshot.requested.samplerName) {
+        entries.push(['Perchance_Sampler', snapshot.requested.samplerName]);
+    }
+    if (snapshot.requested.scheduler) {
+        entries.push(['Perchance_Scheduler', snapshot.requested.scheduler]);
+    }
+    if (typeof snapshot.requested.enableSlg === 'boolean') {
+        entries.push(['Perchance_SLG', String(snapshot.requested.enableSlg)]);
+    }
+    if (snapshot.requested.loraFilename && snapshot.requested.loraFilename !== 'None') {
+        entries.push(['Perchance_LoraFilename', snapshot.requested.loraFilename]);
+    }
+    if (snapshot.requested.workflowMode) {
+        entries.push(['Perchance_Workflow', snapshot.requested.workflowMode]);
+    }
     if (snapshot.requested.artStyle) {
         entries.push(['Perchance_Style', snapshot.requested.artStyle]);
     }
@@ -329,7 +348,11 @@ export function entriesToInspectedRecord(
     const modelRaw = map.get('MOSS_Model') || 'Unknown Model';
     const modeRaw = map.get('MOSS_Mode');
     const providerEndpoint = map.get('Perchance_Provider');
-    const isMoss = modeRaw !== undefined || modelRaw === MOSS_CANONICAL_MODEL;
+    const modelIdRaw = map.get('Perchance_ModelId');
+    const isExplicitProxyColab = Boolean(
+        providerEndpoint || modelIdRaw === COLAB_MOSS_MODEL_ID || (modelIdRaw && modelIdRaw.startsWith('colab-'))
+    );
+    const isMoss = !isExplicitProxyColab && (modeRaw !== undefined || modelRaw === MOSS_CANONICAL_MODEL);
 
     const resRaw = map.get('MOSS_Resolution') || '';
     const resMatch = resRaw.match(/^(\d+)x(\d+)$/i);
@@ -348,6 +371,9 @@ export function entriesToInspectedRecord(
     const autoTrigger = autoTriggerRaw === 'true' ? true : autoTriggerRaw === 'false' ? false : undefined;
     const guidanceScale = cfgRaw !== undefined && !Number.isNaN(Number(cfgRaw)) ? Number(cfgRaw) : undefined;
     const placementRaw = map.get('Perchance_ScratchpadPlacement');
+    const variantRaw = map.get('Perchance_Variant');
+    const slgRaw = map.get('Perchance_SLG');
+    const workflowRaw = map.get('Perchance_Workflow');
 
     return {
         sourceKind: 'file',
@@ -357,13 +383,13 @@ export function entriesToInspectedRecord(
         resolvedPrompt: map.get('Perchance_ResolvedPrompt'),
         negativePrompt: map.get('MOSS_Negative') ?? '',
         resolvedNegative: map.get('Perchance_ResolvedNegative'),
-        provider: isMoss ? 'moss' : providerEndpoint ? 'proxy' : 'unknown',
+        provider: isMoss ? 'moss' : (providerEndpoint || modelIdRaw) ? 'proxy' : 'unknown',
         providerLabel: isMoss
             ? formatProviderLabel('moss')
             : providerEndpoint
               ? formatProviderLabel('proxy', providerEndpoint)
               : 'Imported File Metadata',
-        modelId: map.get('Perchance_ModelId'),
+        modelId: modelIdRaw,
         modelName: modelRaw,
         artStyle: map.get('Perchance_Style'),
         language: map.get('Perchance_Language'),
@@ -371,6 +397,12 @@ export function entriesToInspectedRecord(
         steps,
         loraStrength,
         autoTrigger,
+        colabVariant: variantRaw === 'sft' || variantRaw === 'base' ? variantRaw : undefined,
+        samplerName: map.get('Perchance_Sampler'),
+        scheduler: map.get('Perchance_Scheduler'),
+        enableSlg: slgRaw === 'true' ? true : slgRaw === 'false' ? false : undefined,
+        loraFilename: map.get('Perchance_LoraFilename'),
+        workflowMode: workflowRaw === 't2i' || workflowRaw === 'edit' ? workflowRaw : undefined,
         guidanceScale,
         width,
         height,

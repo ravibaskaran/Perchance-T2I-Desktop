@@ -26,6 +26,12 @@ export interface GenerationSnapshot {
         steps?: number;
         loraStrength?: number;
         autoTrigger?: boolean;
+        colabVariant?: 'sft' | 'base';
+        samplerName?: string;
+        scheduler?: string;
+        enableSlg?: boolean;
+        loraFilename?: string;
+        workflowMode?: 't2i' | 'edit';
         scratchpadPositive?: string;
         scratchpadNegative?: string;
         scratchpadPlacement?: ScratchpadPlacement;
@@ -63,6 +69,12 @@ export interface InspectedRecord {
     steps?: number;
     loraStrength?: number;
     autoTrigger?: boolean;
+    colabVariant?: 'sft' | 'base';
+    samplerName?: string;
+    scheduler?: string;
+    enableSlg?: boolean;
+    loraFilename?: string;
+    workflowMode?: 't2i' | 'edit';
     guidanceScale?: number;
     width?: number;
     height?: number;
@@ -144,6 +156,12 @@ export function buildInspectionRecord(
             steps: snap.resolved.effectiveSteps ?? snap.requested.steps,
             loraStrength: snap.requested.loraStrength,
             autoTrigger: snap.requested.autoTrigger,
+            colabVariant: snap.requested.colabVariant,
+            samplerName: snap.requested.samplerName,
+            scheduler: snap.requested.scheduler,
+            enableSlg: snap.requested.enableSlg,
+            loraFilename: snap.requested.loraFilename,
+            workflowMode: snap.requested.workflowMode,
             guidanceScale: snap.resolved.effectiveGuidanceScale,
             width: snap.requested.width,
             height: snap.requested.height,
@@ -249,6 +267,11 @@ export function isDraftEqualToRecord(
     if (typeof record.steps === 'number' && typeof config.steps === 'number' && config.steps !== record.steps) return false;
     if (typeof record.loraStrength === 'number' && typeof config.loraStrength === 'number' && Math.abs(config.loraStrength - record.loraStrength) > 0.01) return false;
     if (typeof record.autoTrigger === 'boolean' && typeof config.autoTrigger === 'boolean' && config.autoTrigger !== record.autoTrigger) return false;
+    if (record.colabVariant && config.mossVariant !== record.colabVariant) return false;
+    if (record.samplerName && config.samplerName !== record.samplerName) return false;
+    if (record.scheduler && config.scheduler !== record.scheduler) return false;
+    if (typeof record.enableSlg === 'boolean' && typeof config.enableSlg === 'boolean' && config.enableSlg !== record.enableSlg) return false;
+    if (record.loraFilename && config.loraFilename !== record.loraFilename) return false;
     if (typeof record.guidanceScale === 'number' && Math.abs(config.guidanceScale - record.guidanceScale) > 0.05) return false;
     if (typeof record.width === 'number' && config.width !== record.width) return false;
     if (typeof record.height === 'number' && config.height !== record.height) return false;

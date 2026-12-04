@@ -387,6 +387,22 @@ defineExpose({
                             <span class="detail-label">Mode</span>
                             <span class="detail-value">{{ formatMossModeLabel(inspectedRecord.mode) }}</span>
                         </div>
+                        <div class="detail-row" v-if="inspectedRecord.colabVariant">
+                            <span class="detail-label">Variant</span>
+                            <span class="detail-value">{{ inspectedRecord.colabVariant.toUpperCase() }}</span>
+                        </div>
+                        <div class="detail-row" v-if="inspectedRecord.samplerName || inspectedRecord.scheduler">
+                            <span class="detail-label">Sampler</span>
+                            <span class="detail-value">{{ [inspectedRecord.samplerName, inspectedRecord.scheduler].filter(Boolean).join(' / ') }}</span>
+                        </div>
+                        <div class="detail-row" v-if="typeof inspectedRecord.enableSlg === 'boolean'">
+                            <span class="detail-label">SLG (L22)</span>
+                            <span class="detail-value">{{ inspectedRecord.enableSlg ? 'Enabled' : 'Disabled' }}</span>
+                        </div>
+                        <div class="detail-row" v-if="inspectedRecord.loraFilename">
+                            <span class="detail-label">LoRA</span>
+                            <span class="detail-value">{{ inspectedRecord.loraFilename }}</span>
+                        </div>
                         <div class="detail-row" v-if="typeof inspectedRecord.steps === 'number'">
                             <span class="detail-label">Steps</span>
                             <span class="detail-value tabular">{{ inspectedRecord.steps }}</span>

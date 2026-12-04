@@ -3,6 +3,7 @@ import {
     COLAB_PEPPER0_ORIGIN,
     useModelsStore,
 } from '../stores/modelsStore';
+import { COLAB_MOSS_MODEL_ID } from './colabRegistry';
 import { useGeneratorStore } from '../stores/generatorStore';
 import { usePollinationsStore } from '../stores/pollinationsStore';
 import { useFreellmStore } from '../stores/freellmStore';
@@ -146,6 +147,15 @@ export function resolveImageTarget(snapshot: ImageTargetSnapshot): ImageTarget {
     const generatorModel = snapshot.generatorModel.trim();
     const customModel = snapshot.customModels.find((model) => model.id === generatorModel);
     if (customModel) {
+        if (customModel.id === COLAB_MOSS_MODEL_ID) {
+            return verifiedTarget(
+                'proxy',
+                COLAB_MOSS_MODEL_ID,
+                'Google Colab ComfyUI workflow (MOSS-Image SFT/Base)',
+                PROFILE_KEYS.colabMoss,
+                'exact',
+            );
+        }
         if (customModel.id === COLAB_PEPPER0_MODEL_ID || isColabBridgeUrl(customModel.url)) {
             return verifiedTarget(
                 'proxy',

@@ -3,6 +3,8 @@ import { ref, computed, watch } from 'vue';
 import {
     useModelsStore,
     MODEL_PRESETS,
+    COLAB_PEPPER0_MODEL_ID,
+    COLAB_MOSS_MODEL_ID,
     COLAB_PEPPER0_ORIGIN,
     COLAB_PEPPER0_PORT,
     getColabOrigin,
@@ -11,6 +13,7 @@ import {
     type ModelPreset,
     type ResponseOutputType,
 } from '../stores/modelsStore';
+import type { ColabExecutionMode } from '../utils/colabRegistry';
 import { useMossStore, type HfSpaceProfileKind } from '../stores/mossStore';
 import { usePollinationsStore } from '../stores/pollinationsStore';
 import { useFreellmStore, DEFAULT_FREELLM_BASE_URL } from '../stores/freellmStore';
@@ -244,9 +247,67 @@ const handleImportFreellmCatalog = () => {
     }
 };
 
+const colabExecutionModeOptions: Array<{ label: string; value: ColabExecutionMode }> = [
+    { label: 'Free-Tier Browser Notebook', value: 'free_tier_notebook' },
+    { label: 'Paid Compute-Unit Bridge (:2504)', value: 'eligible_bridge' },
+];
+
 const colabServerRows = computed(() => [
-    { port: COLAB_PEPPER0_PORT, name: 'JANKU v5 + Pepper0 Illustrious', url: COLAB_PEPPER0_ORIGIN },
+    {
+        id: COLAB_PEPPER0_MODEL_ID,
+        port: COLAB_PEPPER0_PORT,
+        name: 'JANKU v5 + Pepper0 Illustrious',
+        engine: 'Diffusers',
+        url: COLAB_PEPPER0_ORIGIN,
+        active: modelsStore.colabActiveModelId === COLAB_PEPPER0_MODEL_ID,
+        cacheState: modelsStore.colabCacheState[COLAB_PEPPER0_MODEL_ID] || 'unknown',
+    },
+    {
+        id: COLAB_MOSS_MODEL_ID,
+        port: COLAB_PEPPER0_PORT,
+        name: `MOSS-Image (${modelsStore.colabActiveVariant.toUpperCase()})`,
+        engine: 'ComfyUI',
+        url: COLAB_PEPPER0_ORIGIN,
+        active: modelsStore.colabActiveModelId === COLAB_MOSS_MODEL_ID,
+        cacheState: modelsStore.colabCacheState[COLAB_MOSS_MODEL_ID] || 'unknown',
+    },
 ]);
+
+const handleSwitchColabAdapter = async (targetModelId: string) => {
+    const res = await modelsStore.switchColabModel(targetModelId, {
+        variant: modelsStore.colabActiveVariant,
+        preload: modelsStore.colabPreloadWeights,
+    });
+    if (res.conflict) {
+        confirm.require({
+            header: 'User-Owned Colab Session Detected',
+            message: `${res.detail} Switch using that session anyway? Cancelling leaves your browser session untouched.`,
+            icon: 'pi pi-exclamation-triangle',
+            acceptLabel: 'Adopt & Switch',
+            rejectLabel: 'Keep Untouched',
+            accept: async () => {
+                const retry = await modelsStore.switchColabModel(targetModelId, {
+                    variant: modelsStore.colabActiveVariant,
+                    preload: modelsStore.colabPreloadWeights,
+                    allowUserSessionTakeover: true,
+                });
+                toast.add({
+                    severity: retry.ok ? 'success' : 'error',
+                    summary: retry.ok ? 'Switched Colab Model' : 'Switch Failed',
+                    detail: retry.detail,
+                    life: 3500,
+                });
+            },
+        });
+        return;
+    }
+    toast.add({
+        severity: res.ok ? 'success' : res.policyBlocked ? 'warn' : 'error',
+        summary: res.ok ? 'Colab Model Ready' : res.policyBlocked ? 'Free Tier Handoff Required' : 'Switch Failed',
+        detail: res.detail,
+        life: 3500,
+    });
+};
 
 const handleStartColabServer = async () => {
     modelsStore.setColabRepoPath(colabRepoDraft.value);
@@ -1063,11 +1124,19 @@ const restoreColabModels = () => {
                     <div class="section-header">
                         <h3>Local ColabImageAPI (:2504)</h3>
                         <p class="builtin-intro">
-                            Runs <code>pepper0_colab_api.py</code> (<code>JANKU v5</code> +
-                            <code>Pepper0 Illustrious v1.1 LoRA</code>) silently on ephemeral Colab T4 storage
-                            (<code>/content/pepper0_runtime</code>). Uses lazy weight loading by default with eager
-                            preload fallback; startup logs are removed automatically once ready.
+                            Registered Colab workflows (<code>JANKU v5 + Pepper0</code> and <code>MOSS-Image SFT/Base</code>).
+                            Colab Free Tier defaults to browser Notebook Handoff &amp; PNG Import to comply with Google Colab
+                            terms. Eligible Compute-Unit plans can also run the local bridge on <code>:2504</code> with lazy
+                            NVMe caching (eager preload fallback).
                         </p>
+                    </div>
+
+                    <div class="form-field">
+                        <label>Colab Execution Policy</label>
+                        <SelectButton :modelValue="modelsStore.colabExecutionMode"
+                            @update:modelValue="(val: ColabExecutionMode) => modelsStore.setColabExecutionMode(val)"
+                            :options="colabExecutionModeOptions" optionLabel="label" optionValue="value"
+                            :allowEmpty="false" size="small" data-testid="colab-execution-mode" />
                     </div>
 
                     <div class="form-field">
@@ -1104,22 +1173,37 @@ const restoreColabModels = () => {
                             :loading="colabPreloading" @click="handlePreloadColabWeights" />
                     </div>
 
-                    <DataTable :value="colabServerRows" size="small">
-                        <Column field="name" header="Model Server" style="min-width: 12rem;" />
-                        <Column header="Port" style="width: 6rem;">
+                    <DataTable :value="colabServerRows" size="small" data-testid="colab-registry-table">
+                        <Column field="name" header="Model Server" style="min-width: 11rem;" />
+                        <Column field="engine" header="Engine" style="width: 6rem;" />
+                        <Column header="Port" style="width: 5rem;">
                             <template #body="{ data }">
                                 <code>:{{ data.port }}</code>
                             </template>
                         </Column>
-                        <Column header="Health" style="width: 8rem;">
+                        <Column header="Health" style="width: 7rem;">
                             <template #body="{ data }">
                                 <Tag :value="getColabHealthTag(data.url) || 'unknown'"
                                     :severity="getColabHealthTag(data.url) === 'online' ? 'success' : getColabHealthTag(data.url) === 'checking' ? 'warn' : 'secondary'" />
                             </template>
                         </Column>
-                        <Column header="Session Mode" style="min-width: 9rem;">
+                        <Column header="Session Mode" style="width: 7rem;">
                             <template #body>
-                                <span class="hint">{{ modelsStore.colabSharedSession ? 'Shared VM' : 'Isolated VM' }}</span>
+                                <span>{{ modelsStore.colabSharedSession ? 'Shared VM' : 'Isolated VM' }}</span>
+                            </template>
+                        </Column>
+                        <Column header="Cache" style="width: 6rem;">
+                            <template #body="{ data }">
+                                <Tag :value="data.cacheState"
+                                    :severity="data.cacheState === 'warm' ? 'success' : 'secondary'" />
+                            </template>
+                        </Column>
+                        <Column header="Adapter" style="width: 7.5rem;">
+                            <template #body="{ data }">
+                                <Tag v-if="data.active" value="Active" severity="success" />
+                                <Button v-else label="Select" size="small" severity="secondary" text
+                                    :disabled="modelsStore.colabSwitchInFlight"
+                                    @click="handleSwitchColabAdapter(data.id)" />
                             </template>
                         </Column>
                     </DataTable>

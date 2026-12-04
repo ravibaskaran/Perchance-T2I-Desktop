@@ -3,12 +3,32 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { models as builtInModelList, type ModelInfo } from '../constants/models';
 import { isTauri } from '../utils/saveImage';
+import {
+    COLAB_CAPABILITY_REGISTRY,
+    COLAB_MOSS_MODEL_ID,
+    COLAB_PEPPER0_MODEL_ID as REGISTRY_JANKU_ID,
+    getColabCapability,
+    validateColabDescriptor,
+    type ColabCapabilityDescriptor,
+    type ColabExecutionMode,
+    type ColabMossVariant,
+} from '../utils/colabRegistry';
 import type { MossTokenStatus } from './mossStore';
 
 export type ResponseOutputType = 'json' | 'image';
 export type ColabHealthStatus = 'unknown' | 'checking' | 'online' | 'offline';
+export type ColabCacheStatus = 'miss' | 'partial' | 'warm' | 'unknown';
+export type ColabSessionOwnership = 'unknown' | 'app_owned' | 'user_owned';
 
-export const COLAB_PEPPER0_MODEL_ID = 'colab-pepper0-janku';
+export interface ColabEligibilityInfo {
+    tier: string;
+    hasComputeUnits: boolean | null;
+    headlessPermitted: boolean;
+    detail: string;
+}
+
+export const COLAB_PEPPER0_MODEL_ID = REGISTRY_JANKU_ID;
+export { COLAB_MOSS_MODEL_ID };
 export const COLAB_PEPPER0_SCRIPT = 'run_pepper0_colab_api.bat';
 export const COLAB_PEPPER0_PORT = 2504;
 export const COLAB_PEPPER0_ORIGIN = 'http://127.0.0.1:2504';
@@ -130,6 +150,51 @@ export const MODEL_PRESETS: ModelPreset[] = [
         },
     },
     {
+        id: COLAB_MOSS_MODEL_ID,
+        label: 'Colab MOSS-Image (:2504 / Browser Notebook)',
+        model: {
+            id: COLAB_MOSS_MODEL_ID,
+            name: 'Colab MOSS-Image',
+            url: `${COLAB_PEPPER0_ORIGIN}/api/v2/generate`,
+            method: 'POST',
+            headers: JSON.stringify(
+                {
+                    'Content-Type': 'application/json',
+                },
+                null,
+                2
+            ),
+            payload: JSON.stringify(
+                {
+                    model_id: COLAB_MOSS_MODEL_ID,
+                    params: {
+                        prompt: '{prompt}',
+                        negative_prompt: '{negative}',
+                        variant: 'sft',
+                        workflow: 't2i',
+                        width: '__WIDTH__',
+                        height: '__HEIGHT__',
+                        steps: '__STEPS__',
+                        cfg: '__CFG__',
+                        seed: '__SEED__',
+                        response_format: 'b64_json',
+                    },
+                },
+                null,
+                2
+            )
+                .replace('"__WIDTH__"', '{width}')
+                .replace('"__HEIGHT__"', '{height}')
+                .replace('"__STEPS__"', '{steps}')
+                .replace('"__CFG__"', '{cfg}')
+                .replace('"__SEED__"', '{seed}'),
+            responseType: 'json',
+            imageField: 'b64_json',
+            errorField: 'detail',
+            enabled: true,
+        },
+    },
+    {
         id: 'openai-images-preset',
         label: 'OpenAI /v1/images/generations',
         model: {
@@ -214,7 +279,7 @@ export const MODEL_PRESETS: ModelPreset[] = [
     },
 ];
 
-const COLAB_PRESET_IDS: string[] = [COLAB_PEPPER0_MODEL_ID];
+const COLAB_PRESET_IDS: string[] = [COLAB_PEPPER0_MODEL_ID, COLAB_MOSS_MODEL_ID];
 
 function createDefaultColabModels(): CustomModel[] {
     return MODEL_PRESETS
@@ -231,6 +296,7 @@ interface ModelsState {
     colabRepoPath: string;
     colabSharedSession: boolean;
     colabPreloadWeights: boolean;
+    colabExecutionMode: ColabExecutionMode;
     // Transient runtime status for local Colab server & Civitai credential
     civitaiTokenStatus: MossTokenStatus;
     colabHealth: Record<string, ColabHealthStatus>;
@@ -239,6 +305,14 @@ interface ModelsState {
     colabManagedPorts: number[];
     colabStartingAll: boolean;
     colabStartAllCancelled: boolean;
+    colabSwitchInFlight: boolean;
+    colabSwitchState: string;
+    colabActiveModelId: string;
+    colabActiveVariant: ColabMossVariant;
+    colabSessionOwnership: ColabSessionOwnership;
+    colabCacheState: Record<string, ColabCacheStatus>;
+    colabEligibility: ColabEligibilityInfo | null;
+    colabRegisteredCapabilities: Record<string, ColabCapabilityDescriptor>;
 }
 
 export const useModelsStore = defineStore('models', {
@@ -248,6 +322,7 @@ export const useModelsStore = defineStore('models', {
         colabRepoPath: '',
         colabSharedSession: true,
         colabPreloadWeights: false,
+        colabExecutionMode: 'free_tier_notebook',
         civitaiTokenStatus: { configured: false, source: 'none', keyringAvailable: false },
         colabHealth: {},
         colabStatusDetail: '',
@@ -255,6 +330,17 @@ export const useModelsStore = defineStore('models', {
         colabManagedPorts: [],
         colabStartingAll: false,
         colabStartAllCancelled: false,
+        colabSwitchInFlight: false,
+        colabSwitchState: 'idle',
+        colabActiveModelId: COLAB_PEPPER0_MODEL_ID,
+        colabActiveVariant: 'sft',
+        colabSessionOwnership: 'unknown',
+        colabCacheState: {
+            [COLAB_PEPPER0_MODEL_ID]: 'unknown',
+            [COLAB_MOSS_MODEL_ID]: 'unknown',
+        },
+        colabEligibility: null,
+        colabRegisteredCapabilities: { ...COLAB_CAPABILITY_REGISTRY },
     }),
 
     getters: {
@@ -288,6 +374,10 @@ export const useModelsStore = defineStore('models', {
                 }));
 
             return [...enabledBuiltIn, ...enabledCustom];
+        },
+
+        getColabCapabilityForId: () => (id?: string): ColabCapabilityDescriptor | null => {
+            return getColabCapability(id);
         },
 
         getCustomModelById: (state) => (id: string): CustomModel | undefined => {
@@ -384,14 +474,35 @@ export const useModelsStore = defineStore('models', {
 
         restoreColabPresets(): number {
             this.migrateLegacyColabModels();
-            const pepper0Preset = MODEL_PRESETS.find(p => p.id === COLAB_PEPPER0_MODEL_ID);
-            if (!pepper0Preset) return 0;
-            const existing = this.customModels.find(m => m.id === pepper0Preset.model.id);
-            if (!existing) {
-                this.addCustomModel({ ...pepper0Preset.model });
-                return 1;
+            let added = 0;
+            for (const presetId of COLAB_PRESET_IDS) {
+                const preset = MODEL_PRESETS.find(p => p.id === presetId);
+                if (preset && !this.customModels.some(m => m.id === preset.model.id)) {
+                    this.addCustomModel({ ...preset.model });
+                    added += 1;
+                }
             }
-            return 0;
+            return added;
+        },
+
+        ensureRegisteredColabModels(): number {
+            let added = 0;
+            for (const presetId of COLAB_PRESET_IDS) {
+                if (presetId === COLAB_PEPPER0_MODEL_ID) continue;
+                const preset = MODEL_PRESETS.find(p => p.id === presetId);
+                if (preset && !this.customModels.some(m => m.id === preset.model.id)) {
+                    this.customModels.push({
+                        ...preset.model,
+                        isBuiltIn: false,
+                    });
+                    added += 1;
+                }
+            }
+            return added;
+        },
+
+        setColabExecutionMode(mode: ColabExecutionMode) {
+            this.colabExecutionMode = mode;
         },
 
         setColabRepoPath(repoPath: string) {
@@ -426,6 +537,7 @@ export const useModelsStore = defineStore('models', {
 
         async initColabEnvironment(): Promise<void> {
             this.migrateLegacyColabModels();
+            this.ensureRegisteredColabModels();
 
             const current = this.colabRepoPath.trim();
             const normalizedCurrent = current.replace(/[\\/]+$/, '').toLowerCase();
@@ -468,25 +580,219 @@ export const useModelsStore = defineStore('models', {
                         },
                     });
                     if (res.ok) {
+                        this.applyColabHealthBody(res.bodyText);
                         this.colabHealth = { ...this.colabHealth, [origin]: 'online' };
-                        this.colabStatusDetail = `${origin} online (${res.status}).`;
+                        this.colabStatusDetail = this.colabEligibility && !this.colabEligibility.headlessPermitted
+                            ? `${origin} standby (Free Tier handoff mode)`
+                            : `${origin} online (${res.status}).`;
+                        void this.refreshRegisteredColabCapabilities(origin);
                         return { ok: true, detail: this.colabStatusDetail };
                     }
                     this.colabHealth = { ...this.colabHealth, [origin]: 'offline' };
+                    this.colabSwitchState = 'error';
                     this.colabStatusDetail = `${origin} returned HTTP ${res.status}.`;
                     return { ok: false, detail: this.colabStatusDetail };
                 }
                 const resp = await fetch(healthUrl, { method: 'GET' });
                 const ok = resp.ok;
+                if (ok) {
+                    const text = await resp.text().catch(() => '');
+                    this.applyColabHealthBody(text);
+                } else {
+                    this.colabSwitchState = 'error';
+                }
                 this.colabHealth = { ...this.colabHealth, [origin]: ok ? 'online' : 'offline' };
                 this.colabStatusDetail = `${origin} ${ok ? 'online' : `HTTP ${resp.status}`}.`;
                 return { ok, detail: this.colabStatusDetail };
             } catch (e) {
                 this.colabHealth = { ...this.colabHealth, [origin]: 'offline' };
+                this.colabSessionOwnership = 'unknown';
+                this.colabSwitchState = 'idle';
                 const msg = e instanceof Error ? e.message : String(e);
                 this.colabStatusDetail = `${origin} offline (${msg}).`;
                 return { ok: false, detail: this.colabStatusDetail };
             }
+        },
+
+        applyColabHealthBody(bodyText?: string | null) {
+            if (!bodyText) return;
+            try {
+                const parsed = JSON.parse(bodyText) as Record<string, unknown>;
+                if (typeof parsed.active_model_id === 'string' && getColabCapability(parsed.active_model_id)) {
+                    this.colabActiveModelId = parsed.active_model_id;
+                }
+                if (parsed.active_variant === 'sft' || parsed.active_variant === 'base') {
+                    this.colabActiveVariant = parsed.active_variant;
+                }
+                if (
+                    parsed.session_ownership === 'app_owned' ||
+                    parsed.session_ownership === 'user_owned' ||
+                    parsed.session_ownership === 'unknown'
+                ) {
+                    this.colabSessionOwnership = parsed.session_ownership;
+                }
+                if (typeof parsed.switch_state === 'string') {
+                    this.colabSwitchState = parsed.switch_state;
+                }
+                if (parsed.cache_state && typeof parsed.cache_state === 'object') {
+                    this.colabCacheState = {
+                        ...this.colabCacheState,
+                        ...(parsed.cache_state as Record<string, ColabCacheStatus>),
+                    };
+                }
+                if (parsed.eligibility && typeof parsed.eligibility === 'object') {
+                    const elig = parsed.eligibility as Record<string, unknown>;
+                    this.colabEligibility = {
+                        tier: String(elig.tier ?? 'unknown'),
+                        hasComputeUnits: typeof elig.has_compute_units === 'boolean' ? elig.has_compute_units : null,
+                        headlessPermitted: Boolean(elig.headless_permitted),
+                        detail: String(elig.detail ?? ''),
+                    };
+                    if (!this.colabEligibility.headlessPermitted) {
+                        this.colabExecutionMode = 'free_tier_notebook';
+                    }
+                }
+            } catch {
+                // Ignore non-JSON health text cleanly
+            }
+        },
+
+        async refreshRegisteredColabCapabilities(origin = COLAB_PEPPER0_ORIGIN): Promise<void> {
+            const url = `${origin}/api/models`;
+            try {
+                let text = '';
+                if (isTauri()) {
+                    const res = await invoke<{ ok: boolean; bodyText?: string | null }>('custom_http_request', {
+                        request: { url, method: 'GET', headers: {}, body: null },
+                    });
+                    if (!res.ok || !res.bodyText) return;
+                    text = res.bodyText;
+                } else {
+                    const resp = await fetch(url);
+                    if (!resp.ok) return;
+                    text = await resp.text();
+                }
+                const data = JSON.parse(text) as { models?: unknown[] };
+                if (!Array.isArray(data.models)) return;
+                const validated: Record<string, ColabCapabilityDescriptor> = {};
+                for (const raw of data.models) {
+                    const desc = validateColabDescriptor(raw);
+                    validated[desc.id] = desc;
+                }
+                if (Object.keys(validated).length > 0) {
+                    this.colabRegisteredCapabilities = validated;
+                }
+            } catch {
+                // Fall back to static allowlisted capability registry cleanly
+            }
+        },
+
+        async switchColabModel(
+            targetModelId: string,
+            options?: { variant?: ColabMossVariant; preload?: boolean; allowUserSessionTakeover?: boolean }
+        ): Promise<{ ok: boolean; conflict?: boolean; policyBlocked?: boolean; detail: string }> {
+            if (!getColabCapability(targetModelId)) {
+                return { ok: false, detail: `Unregistered Colab model id: ${targetModelId}` };
+            }
+            if (this.colabExecutionMode === 'free_tier_notebook' && this.colabHealth[COLAB_PEPPER0_ORIGIN] !== 'online') {
+                this.colabActiveModelId = targetModelId;
+                if (options?.variant) this.colabActiveVariant = options.variant;
+                return {
+                    ok: true,
+                    detail: 'Selected Colab profile for Free-Tier Notebook Handoff.',
+                };
+            }
+
+            return await this.runWithColabLock(async () => {
+                this.colabSwitchInFlight = true;
+                this.colabSwitchState = 'switching';
+                try {
+                    const body = JSON.stringify({
+                        target_model_id: targetModelId,
+                        variant: options?.variant,
+                        preload: Boolean(options?.preload),
+                        allow_user_session_takeover: Boolean(options?.allowUserSessionTakeover),
+                    });
+                    const url = `${COLAB_PEPPER0_ORIGIN}/api/switch`;
+                    const res = isTauri()
+                        ? await invoke<{ ok: boolean; status: number; bodyText?: string | null }>('custom_http_request', {
+                            request: {
+                                url,
+                                method: 'POST',
+                                headers: { 'Content-Type': 'application/json' },
+                                body,
+                            },
+                        })
+                        : await (async () => {
+                            const r = await fetch(url, {
+                                method: 'POST',
+                                headers: { 'Content-Type': 'application/json' },
+                                body,
+                            });
+                            return { ok: r.ok, status: r.status, bodyText: await r.text() };
+                        })();
+
+                    if (res.ok) {
+                        this.colabActiveModelId = targetModelId;
+                        if (options?.variant) this.colabActiveVariant = options.variant;
+                        this.colabSwitchState = 'ready';
+                        this.applyColabHealthBody(res.bodyText);
+                        this.colabStatusDetail = `Active Colab adapter: ${targetModelId}`;
+                        return { ok: true, detail: this.colabStatusDetail };
+                    }
+                    const detail = res.bodyText || `HTTP ${res.status}`;
+                    if (res.status === 409) {
+                        this.colabSwitchState = 'conflict_user_owned';
+                        this.colabStatusDetail = detail;
+                        return { ok: false, conflict: true, detail };
+                    }
+                    if (res.status === 403) {
+                        this.colabSwitchState = 'idle';
+                        this.colabExecutionMode = 'free_tier_notebook';
+                        this.colabStatusDetail = detail;
+                        return { ok: false, policyBlocked: true, detail };
+                    }
+                    this.colabSwitchState = 'error';
+                    this.colabStatusDetail = detail;
+                    return { ok: false, detail };
+                } catch (e) {
+                    this.colabSwitchState = 'error';
+                    const detail = e instanceof Error ? e.message : String(e);
+                    this.colabStatusDetail = detail;
+                    return { ok: false, detail };
+                } finally {
+                    this.colabSwitchInFlight = false;
+                }
+            });
+        },
+
+        async cancelColabJob(): Promise<{ cancelled: boolean; serverInterrupted: boolean; detail: string }> {
+            const url = `${COLAB_PEPPER0_ORIGIN}/api/cancel`;
+            try {
+                const res = isTauri()
+                    ? await invoke<{ ok: boolean; bodyText?: string | null }>('custom_http_request', {
+                        request: { url, method: 'POST', headers: {}, body: null },
+                    })
+                    : await (async () => {
+                        const r = await fetch(url, { method: 'POST' });
+                        return { ok: r.ok, bodyText: await r.text() };
+                    })();
+                if (res.ok && res.bodyText) {
+                    const parsed = JSON.parse(res.bodyText) as {
+                        cancelled?: boolean;
+                        server_interrupted?: boolean;
+                        detail?: string;
+                    };
+                    return {
+                        cancelled: Boolean(parsed.cancelled),
+                        serverInterrupted: Boolean(parsed.server_interrupted),
+                        detail: parsed.detail || '',
+                    };
+                }
+            } catch {
+                // Bridge offline
+            }
+            return { cancelled: false, serverInterrupted: false, detail: 'Client run invalidated.' };
         },
 
         async checkAllColabHealth(): Promise<void> {

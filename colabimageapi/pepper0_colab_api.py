@@ -33,12 +33,25 @@ import time
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Dict, List, Literal, Optional, Tuple
+from typing import Any, Dict, List, Literal, Optional, Tuple
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
+
+from colab_registry import (
+    JANKU_MODEL_ID,
+    MOSS_COLAB_MODEL_ID,
+    REGISTRY_SCHEMA_VERSION,
+    get_registered_model,
+    list_registered_models,
+    validate_v2_generate_request,
+)
+from moss_colab_adapter import (
+    REMOTE_MOSS_BOOTSTRAP_CODE,
+    build_moss_comfy_workflow,
+)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -52,6 +65,79 @@ IS_WINDOWS = os.name == "nt"
 MODEL_DISPLAY_NAME = "JANKU v5 + Pepper0 Illustrious v1.1"
 DEFAULT_SESSION_NAME = "pepper0-prod"
 DEFAULT_PORT = 2504
+OWNER_MARKER_PATH = "/content/.perchance_owner.json"
+
+
+class ColabPolicyBlockedError(RuntimeError):
+    """Raised when headless Colab automation is blocked by Free Tier FAQ policy."""
+
+
+class UserOwnedSessionConflictError(RuntimeError):
+    """Raised when an existing session is user-owned and cannot be modified or stopped automatically."""
+
+
+class ColabBusyError(RuntimeError):
+    """Raised when a switch or generation request arrives while another GPU job holds the lock."""
+
+
+def parse_colab_usage_eligibility(usage_output: Optional[str]) -> Dict[str, Any]:
+    """
+    Classify Google Colab account eligibility from `colab usage` output without
+    guessing paid status on ambiguous text.
+    """
+    raw = _clean_cli_output(usage_output or "").strip()
+    lower = raw.lower()
+    if not raw:
+        return {
+            "tier": "unknown",
+            "has_compute_units": None,
+            "headless_permitted": False,
+            "detail": "Colab usage check returned empty output; use manual browser notebook handoff unless Compute Units are confirmed.",
+        }
+
+    if "pro+" in lower or "pro_plus" in lower or "subscription_tier_pro_plus" in lower:
+        tier = "pro_plus"
+    elif re.search(r"\bpro\b", lower) or "subscription_tier_pro" in lower:
+        tier = "pro"
+    elif "free" in lower or "subscription_tier_free" in lower:
+        tier = "free"
+    else:
+        tier = "unknown"
+
+    unit_match = re.search(
+        r"(?:compute[_\s-]*units?|balance|remaining)\s*[:=]?\s*(\d+(?:\.\d+)?)",
+        lower,
+    )
+    has_units: Optional[bool] = None
+    if unit_match:
+        try:
+            has_units = float(unit_match.group(1)) > 0.0
+        except ValueError:
+            has_units = None
+
+    if tier in ("pro", "pro_plus") and (has_units is not False):
+        return {
+            "tier": tier,
+            "has_compute_units": True if has_units is None else has_units,
+            "headless_permitted": True,
+            "detail": f"Colab tier '{tier}' eligible for headless bridge control.",
+        }
+    if has_units is True:
+        return {
+            "tier": tier,
+            "has_compute_units": True,
+            "headless_permitted": True,
+            "detail": "Positive Colab compute unit balance detected.",
+        }
+    return {
+        "tier": tier,
+        "has_compute_units": False if has_units is False or tier == "free" else None,
+        "headless_permitted": False,
+        "detail": (
+            "Colab Free Tier / zero compute units detected. Google Colab FAQ restricts bypassing the notebook UI "
+            "without a positive compute-unit balance; use Free-Tier Notebook Handoff & Import instead."
+        ),
+    }
 
 
 def _sanitize_secret(text: Optional[str]) -> str:
@@ -562,6 +648,32 @@ def generate(input_payload: dict):
     return str(image_path), seed, elapsed
 
 
+def pepper0_unload():
+    import gc
+    global PIPELINE_LOADED, pipe, _current_lora_weight
+    pipe = None
+    PIPELINE_LOADED = False
+    _current_lora_weight = None
+    globals()["pipe"] = None
+    globals()["PIPELINE_LOADED"] = False
+    globals()["_current_lora_weight"] = None
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+    print("[Pepper0-Colab] Unloaded Diffusers pipeline memory (NVMe disk cache preserved).", flush=True)
+
+
+def pepper0_cache_status():
+    lora_ok = bool(LORA_PATH.is_file() and _sha256_file(LORA_PATH) == LORA_SHA256)
+    hf_hub_dir = HF_HOME_DIR / "hub"
+    base_cached = hf_hub_dir.is_dir() and any(hf_hub_dir.glob("models--John6666--*"))
+    return {
+        "lora_verified": lora_ok,
+        "base_cached": bool(base_cached),
+        "all_cached": bool(lora_ok and base_cached),
+    }
+
+
 print("__PEPPER0_COLAB_READY__", flush=True)
 '''
 
@@ -608,6 +720,20 @@ class ColabSingleThreadRunner:
         self._last_error: Optional[str] = None
         self._cli_prefix: List[str] = ["colab"]
         self._win_shim_path: Optional[Path] = None
+
+        # Multi-model registry, ownership, switch & cache state (v1)
+        self.active_model_id: str = JANKU_MODEL_ID
+        self.active_variant: Optional[str] = None
+        self.session_ownership: str = "unknown"  # "unknown" | "app_owned" | "user_owned"
+        self.switch_state: str = "idle"
+        self.active_job_stage: str = "idle"
+        self._eligibility: Optional[Dict[str, Any]] = None
+        self._bootstrapped_adapters: set = set()
+        self._cache_state: Dict[str, str] = {
+            JANKU_MODEL_ID: "miss",
+            MOSS_COLAB_MODEL_ID: "miss",
+        }
+        self._switch_timings_ms: Dict[str, float] = {}
 
     @staticmethod
     def _win_to_wsl_path(win_path: str) -> str:
@@ -926,6 +1052,206 @@ class ColabSingleThreadRunner:
             logger.info("Eager weight preload enabled; loading JANKU v5 + Pepper0 Illustrious v1.1...")
             self._ensure_remote_pipeline_loaded()
 
+    def _run_moss_bootstrap_script(
+        self,
+        variant: str = "sft",
+        preload_weights: Optional[bool] = None,
+    ) -> None:
+        """Push and execute REMOTE_MOSS_BOOTSTRAP_CODE on Colab VM."""
+        effective_preload = self.preload_weights if preload_weights is None else bool(preload_weights)
+        self._pipeline_loaded = False
+        preload_literal = "True" if effective_preload else "False"
+        script_body = (
+            f"PRELOAD_DEFAULT_WEIGHTS = {preload_literal}\n"
+            f"MOSS_PRELOAD_VARIANT = {repr(variant)}\n"
+            + REMOTE_MOSS_BOOTSTRAP_CODE
+        )
+        with tempfile.NamedTemporaryFile("w", suffix="_moss_bootstrap.py", delete=False, encoding="utf-8") as tmp:
+            tmp.write(script_body)
+            bootstrap_file = tmp.name
+        try:
+            boot_arg = (
+                self._win_to_wsl_path(bootstrap_file)
+                if (IS_WINDOWS and self.use_wsl)
+                else bootstrap_file
+            )
+            out = self._run_cli(
+                ["exec", "--timeout", "1800", "-s", self.session_name, "-f", boot_arg],
+                timeout=3600,
+                stream_output=True,
+            )
+            if "__MOSS_COLAB_READY__" not in out:
+                raise RuntimeError(
+                    "MOSS Colab bootstrap did not confirm readiness.\n"
+                    + _sanitize_secret(_clean_cli_output(out))
+                )
+        finally:
+            Path(bootstrap_file).unlink(missing_ok=True)
+        if effective_preload:
+            self._pipeline_loaded = True
+            self._cache_state[MOSS_COLAB_MODEL_ID] = "warm"
+
+    def check_colab_eligibility(self, force_refresh: bool = False) -> Dict[str, Any]:
+        """Inspect subscription tier via `colab usage` without bypassing Colab policies."""
+        if self._eligibility is not None and not force_refresh:
+            return dict(self._eligibility)
+        try:
+            self._prepare_cli_command()
+            self._ensure_authenticated_interactive()
+            usage_out = self._run_cli(["usage"], timeout=45)
+            parsed = parse_colab_usage_eligibility(usage_out)
+        except Exception as exc:
+            parsed = {
+                "tier": "unknown",
+                "has_compute_units": None,
+                "headless_permitted": False,
+                "detail": _sanitize_secret(f"Could not verify Colab tier ({exc}); use browser notebook handoff."),
+            }
+        self._eligibility = parsed
+        return dict(parsed)
+
+    def _require_headless_eligibility(self) -> Dict[str, Any]:
+        info = self.check_colab_eligibility()
+        if not info.get("headless_permitted", False):
+            raise ColabPolicyBlockedError(info.get("detail") or "Colab free-tier policy blocks headless automation.")
+        return info
+
+    def _inspect_remote_ownership(self) -> str:
+        """
+        Inspect `/content/.perchance_owner.json` on an active session to distinguish
+        app-managed runtimes from user-owned browser sessions.
+        """
+        probe = (
+            "import json, os\n"
+            f"p = {repr(OWNER_MARKER_PATH)}\n"
+            "if os.path.isfile(p):\n"
+            "    print('__OWNER__:' + open(p, encoding='utf-8').read().strip(), flush=True)\n"
+            "else:\n"
+            "    print('__OWNER__:NONE', flush=True)\n"
+        )
+        out = self._run_cli(["exec", "--timeout", "45", "-s", self.session_name], input_text=probe, timeout=60)
+        if "__OWNER__:{".lower() in out.lower():
+            return "app_owned"
+        return "user_owned"
+
+    def _write_remote_ownership(self, model_id: str) -> None:
+        payload = json.dumps(
+            {
+                "owner": "perchance-desktop",
+                "session_name": self.session_name,
+                "active_model_id": model_id,
+                "schema_version": REGISTRY_SCHEMA_VERSION,
+            }
+        )
+        code = (
+            f"with open({repr(OWNER_MARKER_PATH)}, 'w', encoding='utf-8') as _f:\n"
+            f"    _f.write({repr(payload)})\n"
+            "print('__OWNER_SET__', flush=True)\n"
+        )
+        self._run_cli(["exec", "--timeout", "45", "-s", self.session_name], input_text=code, timeout=60)
+        self.session_ownership = "app_owned"
+
+    def _unload_active_adapter_memory(self) -> None:
+        """Release active GPU/RAM tensors inside the VM while keeping NVMe disk caches intact."""
+        self.switch_state = "unloading_active"
+        if self.active_model_id == JANKU_MODEL_ID:
+            snippet = "if 'pepper0_unload' in globals(): pepper0_unload()\nprint('__UNLOADED__', flush=True)\n"
+        else:
+            snippet = "if 'moss_unload' in globals(): moss_unload()\nprint('__UNLOADED__', flush=True)\n"
+        try:
+            self._run_cli(["exec", "--timeout", "60", "-s", self.session_name], input_text=snippet, timeout=90)
+        except Exception as exc:
+            logger.warning("Unload skipped or session offline during unload: %s", _sanitize_secret(str(exc)))
+        self._pipeline_loaded = False
+
+    def switch_model(
+        self,
+        target_model_id: str,
+        variant: Optional[str] = None,
+        preload: bool = False,
+        allow_user_takeover: bool = False,
+    ) -> Dict[str, Any]:
+        """Serialized, ownership-aware switch between registered Colab adapters."""
+        if not self._lock.acquire(blocking=False):
+            raise ColabBusyError(f"Colab runner is busy ({self.switch_state}/{self.active_job_stage}). Try again after current operation.")
+        t0 = time.monotonic()
+        try:
+            return self._switch_model_unlocked(
+                target_model_id=target_model_id,
+                variant=variant,
+                preload=preload,
+                allow_user_takeover=allow_user_takeover,
+                started_at=t0,
+            )
+        finally:
+            self._lock.release()
+
+    def _switch_model_unlocked(
+        self,
+        target_model_id: str,
+        variant: Optional[str],
+        preload: bool,
+        allow_user_takeover: bool,
+        started_at: float,
+    ) -> Dict[str, Any]:
+        self.switch_state = "validating_target"
+        descriptor = get_registered_model(target_model_id)
+        target_variant = (variant or ("sft" if descriptor.id == MOSS_COLAB_MODEL_ID else None))
+
+        self._require_headless_eligibility()
+        self._prepare_cli_command()
+        self._ensure_authenticated_interactive()
+
+        sessions_out = self._run_cli(["sessions"], timeout=90)
+        session_exists = self.session_name in sessions_out
+        if session_exists:
+            ownership = self._inspect_remote_ownership()
+            self.session_ownership = ownership
+            if ownership == "user_owned" and not allow_user_takeover:
+                self.switch_state = "conflict_user_owned"
+                raise UserOwnedSessionConflictError(
+                    f"Colab session '{self.session_name}' is user-owned. Refusing to modify or unload it without explicit confirmation."
+                )
+
+        if self._is_ready and (self.active_model_id != descriptor.id or (target_variant and self.active_variant != target_variant)):
+            if session_exists:
+                self._unload_active_adapter_memory()
+
+        self.switch_state = "ensuring_runtime"
+        if not session_exists:
+            self._run_cli(["new", "-s", self.session_name, "--gpu", self.gpu_type], timeout=300, stream_output=True)
+            self._bootstrapped_adapters.clear()
+            self._write_remote_ownership(descriptor.id)
+        elif self.session_ownership != "app_owned":
+            self._write_remote_ownership(descriptor.id)
+
+        self.switch_state = "bootstrapping_adapter"
+        if descriptor.id == JANKU_MODEL_ID:
+            self._run_bootstrap_script(preload_weights=preload)
+            self._bootstrapped_adapters.add(JANKU_MODEL_ID)
+            if preload:
+                self._cache_state[JANKU_MODEL_ID] = "warm"
+        else:
+            self._run_moss_bootstrap_script(variant=target_variant or "sft", preload_weights=preload)
+            self._bootstrapped_adapters.add(MOSS_COLAB_MODEL_ID)
+
+        self.active_model_id = descriptor.id
+        self.active_variant = target_variant
+        self._is_ready = True
+        self._last_error = None
+        self.switch_state = "ready"
+        elapsed_ms = round((time.monotonic() - started_at) * 1000.0, 1)
+        self._switch_timings_ms[f"{descriptor.id}:{target_variant or 'default'}"] = elapsed_ms
+        return {
+            "status": "ready",
+            "active_model_id": self.active_model_id,
+            "active_variant": self.active_variant,
+            "session_ownership": self.session_ownership,
+            "pipeline_loaded": self._pipeline_loaded,
+            "cache_state": self._cache_state.get(descriptor.id, "miss"),
+            "elapsed_ms": elapsed_ms,
+        }
+
     def start_and_bootstrap(self, force_new: bool = False, preload_weights: Optional[bool] = None) -> None:
         """
         Public entry point to initialize or reconnect to Google Colab.
@@ -953,14 +1279,24 @@ class ColabSingleThreadRunner:
             self._ensure_authenticated_interactive()
 
             # 1. Check existing session or create new one
+            self._require_headless_eligibility()
             sessions_out = self._run_cli(["sessions"], timeout=90)
+            if sessions_out and self.session_name in sessions_out:
+                ownership = self._inspect_remote_ownership()
+                self.session_ownership = ownership
+                if ownership == "user_owned" and force_new:
+                    raise UserOwnedSessionConflictError(
+                        f"Colab session '{self.session_name}' is user-owned; refusing to terminate it automatically."
+                    )
             if force_new and self.session_name in sessions_out:
-                logger.info("force_new requested, terminating stale session: %s", self.session_name)
+                logger.info("force_new requested, terminating app-owned stale session: %s", self.session_name)
                 try:
                     self._run_cli(["delete", "-s", self.session_name], timeout=60)
                 except Exception as del_err:
                     logger.warning("Could not delete stale session: %s", _sanitize_secret(str(del_err)))
                 sessions_out = ""
+                self._bootstrapped_adapters.clear()
+                self.session_ownership = "none"
 
             if self.session_name not in sessions_out:
                 logger.info(
@@ -1018,12 +1354,23 @@ class ColabSingleThreadRunner:
                     stream_output=True,
                 )
 
-            # 3. Bootstrap Diffusers runtime on Colab VM (lazy by default)
-            logger.info("Bootstrapping %s (Diffusers) on Colab VM...", MODEL_DISPLAY_NAME)
-            self._run_bootstrap_script(preload_weights=effective_preload)
+            # 3. Record ownership & bootstrap selected Colab adapter on VM (lazy by default)
+            self._write_remote_ownership(self.active_model_id)
+            if self.active_model_id == MOSS_COLAB_MODEL_ID:
+                logger.info("Bootstrapping Colab MOSS-Image (ComfyUI) on Colab VM...")
+                self._run_moss_bootstrap_script(
+                    variant=self.active_variant or "sft",
+                    preload_weights=effective_preload,
+                )
+                self._bootstrapped_adapters.add(MOSS_COLAB_MODEL_ID)
+            else:
+                logger.info("Bootstrapping %s (Diffusers) on Colab VM...", MODEL_DISPLAY_NAME)
+                self._run_bootstrap_script(preload_weights=effective_preload)
+                self._bootstrapped_adapters.add(JANKU_MODEL_ID)
 
             self._last_error = None
             self._is_ready = True
+            self.switch_state = "ready"
             logger.info("Colab session '%s' is ready to serve single-thread API requests!", self.session_name)
         except Exception as exc:
             self._is_ready = False
@@ -1207,6 +1554,9 @@ class ColabSingleThreadRunner:
         with self._lock:
             if not self._is_ready or self.keep_alive_on_exit:
                 return
+            if self.session_ownership == "user_owned":
+                logger.info("Leaving user-owned Colab session '%s' running.", self.session_name)
+                return
             try:
                 logger.info("Stopping Colab session '%s'...", self.session_name)
                 self._run_cli(["stop", "-s", self.session_name], timeout=60)
@@ -1215,6 +1565,162 @@ class ColabSingleThreadRunner:
             finally:
                 self._is_ready = False
                 self._pipeline_loaded = False
+                self.switch_state = "idle"
+
+    def cancel_active_job(self) -> Dict[str, Any]:
+        """Attempt genuine server-side interruption where supported (ComfyUI MOSS only)."""
+        if self.active_model_id == MOSS_COLAB_MODEL_ID and self._is_ready:
+            try:
+                out = self._run_cli(
+                    ["exec", "--timeout", "15", "-s", self.session_name],
+                    input_text="ok = moss_interrupt() if 'moss_interrupt' in globals() else False\nprint('__INT__:' + str(bool(ok)), flush=True)\n",
+                    timeout=25,
+                )
+                interrupted = "__INT__:True" in out
+                return {
+                    "cancelled": interrupted,
+                    "server_interrupted": interrupted,
+                    "mode": "comfyui_interrupt",
+                    "detail": "Sent ComfyUI /interrupt to Colab VM." if interrupted else "No active ComfyUI job interrupted on VM.",
+                }
+            except Exception as exc:
+                return {
+                    "cancelled": False,
+                    "server_interrupted": False,
+                    "mode": "comfyui_interrupt",
+                    "detail": _sanitize_secret(str(exc)),
+                }
+        return {
+            "cancelled": False,
+            "server_interrupted": False,
+            "mode": "client_invalidate_only",
+            "detail": "Diffusers adapter does not support mid-step server cancellation; client run invalidated instead.",
+        }
+
+    def generate_v2(self, model_id: str, validated_params: Dict[str, Any]) -> Dict[str, Any]:
+        """Serialized multi-model generation dispatcher for registered Colab models."""
+        if model_id == JANKU_MODEL_ID:
+            if self.active_model_id != JANKU_MODEL_ID:
+                self.switch_model(JANKU_MODEL_ID, preload=False)
+            self.active_job_stage = "sampling"
+            try:
+                return self.generate_image(
+                    {
+                        "positive_prompt": validated_params["prompt"],
+                        "negative_prompt": validated_params["negative_prompt"],
+                        "width": validated_params["width"],
+                        "height": validated_params["height"],
+                        "seed": validated_params["seed"],
+                        "steps": validated_params["steps"],
+                        "cfg": validated_params["cfg"],
+                        "lora_strength": validated_params["lora_strength"],
+                        "auto_trigger": validated_params["auto_trigger"],
+                    }
+                )
+            finally:
+                self.active_job_stage = "idle"
+
+        with self._lock:
+            self._require_headless_eligibility()
+            variant = str(validated_params.get("variant", "sft"))
+            if (not self._is_ready) or self.active_model_id != MOSS_COLAB_MODEL_ID:
+                self._switch_model_unlocked(
+                    target_model_id=MOSS_COLAB_MODEL_ID,
+                    variant=variant,
+                    preload=False,
+                    allow_user_takeover=False,
+                    started_at=time.monotonic(),
+                )
+            self.active_job_stage = "sampling"
+            try:
+                wf_bundle = build_moss_comfy_workflow(
+                    validated_params,
+                    source_image_filename="moss_edit_input.png" if validated_params["workflow"] == "edit" else None,
+                )
+                wf_bundle["_meta_variant"] = variant
+                wf_bundle["_meta_need_edit_lora"] = bool(
+                    validated_params["workflow"] == "edit" or validated_params.get("lora_filename")
+                )
+                ref_b64 = validated_params.get("reference_image_base64") or None
+                snippet = (
+                    "import json\n"
+                    "if 'moss_generate' not in globals():\n"
+                    "    raise RuntimeError('__KERNEL_NEEDS_BOOTSTRAP__')\n"
+                    f"_wf = json.loads({repr(json.dumps(wf_bundle))})\n"
+                    f"_ref = {repr(ref_b64)}\n"
+                    "_img_path, _seed, _elapsed = moss_generate(_wf, reference_image_b64=_ref)\n"
+                    "_meta = {'remote_path': _img_path, 'seed': _seed, 'elapsed': _elapsed}\n"
+                    "print('__RESULT_JSON__:' + json.dumps(_meta), flush=True)\n"
+                )
+                stdout = self._run_cli(
+                    ["exec", "--timeout", "1800", "-s", self.session_name],
+                    input_text=snippet,
+                    timeout=1860,
+                    stream_output=True,
+                )
+                match = re.search(r"__RESULT_JSON__:(\{.*\})", stdout)
+                if not match:
+                    raise RuntimeError("No MOSS-Image output received from Colab VM.")
+                result_meta = json.loads(match.group(1))
+                self._pipeline_loaded = True
+                self._cache_state[MOSS_COLAB_MODEL_ID] = "warm"
+                self.active_variant = variant
+                self.active_job_stage = "retrieving_image"
+                remote_path = result_meta["remote_path"]
+                local_path = self.output_dir / Path(remote_path).name
+                download_target = (
+                    self._win_to_wsl_path(str(local_path))
+                    if (IS_WINDOWS and self.use_wsl)
+                    else str(local_path)
+                )
+                self._run_cli(["download", "-s", self.session_name, remote_path, download_target], timeout=180)
+                return {
+                    "local_path": str(local_path),
+                    "remote_path": remote_path,
+                    "seed": result_meta["seed"],
+                    "elapsed": result_meta.get("elapsed", 0.0),
+                }
+            finally:
+                self.active_job_stage = "idle"
+
+    def prune_cache(self, target_model_id: str) -> Dict[str, Any]:
+        """Invalidate VM NVMe cache for an inactive model without stopping the VM."""
+        descriptor = get_registered_model(target_model_id)
+        with self._lock:
+            if self._pipeline_loaded and self.active_model_id == descriptor.id:
+                self._unload_active_adapter_memory()
+            if descriptor.id == MOSS_COLAB_MODEL_ID:
+                code = (
+                    "import shutil\n"
+                    "from pathlib import Path\n"
+                    "p = Path('/content/ComfyUI/models')\n"
+                    "removed = 0\n"
+                    "for sub in ('diffusion_models', 'text_encoders', 'vae', 'loras'):\n"
+                    "    d = p / sub\n"
+                    "    if d.is_dir():\n"
+                    "        for f in d.iterdir():\n"
+                    "            if f.is_file():\n"
+                    "                f.unlink(missing_ok=True)\n"
+                    "                removed += 1\n"
+                    "print(f'__PRUNED__:{removed}', flush=True)\n"
+                )
+            else:
+                code = (
+                    "import shutil\n"
+                    "from pathlib import Path\n"
+                    "removed = 0\n"
+                    "for target in (Path('/content/pepper0_runtime/huggingface'), Path('/content/pepper0_runtime/loras')):\n"
+                    "    if target.is_dir():\n"
+                    "        shutil.rmtree(target, ignore_errors=True)\n"
+                    "        target.mkdir(parents=True, exist_ok=True)\n"
+                    "        removed += 1\n"
+                    "print(f'__PRUNED__:{removed}', flush=True)\n"
+                )
+            if self._is_ready:
+                self._run_cli(["exec", "--timeout", "60", "-s", self.session_name], input_text=code, timeout=90)
+            self._cache_state[descriptor.id] = "miss"
+            self._bootstrapped_adapters.discard(descriptor.id)
+            return {"status": "pruned", "model_id": descriptor.id, "cache_state": "miss"}
 
 
 # ---------------------------------------------------------------------------
@@ -1347,21 +1853,41 @@ def health_check():
     """Check connection, pipeline load state, and GPU status of the Google Colab session."""
     is_ready = RUNNER._is_ready if RUNNER else False
     last_error = _sanitize_secret(RUNNER._last_error) if (RUNNER and RUNNER._last_error) else None
-    status_label = "ready" if is_ready else ("waiting_for_gpu" if last_error else "initializing")
+    eligibility = dict(RUNNER._eligibility) if (RUNNER and RUNNER._eligibility is not None) else None
+    if eligibility and not eligibility.get("headless_permitted", False):
+        status_label = "free_tier_handoff_required"
+    elif is_ready:
+        status_label = "ready"
+    elif last_error:
+        status_label = "waiting_for_gpu"
+    else:
+        status_label = "initializing"
     notice = None
-    if not is_ready and last_error:
+    if eligibility and not eligibility.get("headless_permitted", False):
+        notice = eligibility.get("detail")
+    elif not is_ready and last_error:
         notice = (
             "Google Colab session is not ready yet (cluster congested, quota limit, or bootstrap error). "
             "Send POST /api/bootstrap to retry connection."
         )
 
+    active_model_id = RUNNER.active_model_id if RUNNER else JANKU_MODEL_ID
+    active_backend = "comfyui" if active_model_id == MOSS_COLAB_MODEL_ID else "diffusers"
     return {
         "status": status_label,
-        "backend": "diffusers",
-        "model": MODEL_DISPLAY_NAME,
+        "schema_version": REGISTRY_SCHEMA_VERSION,
+        "backend": active_backend,
+        "model": MODEL_DISPLAY_NAME if active_model_id == JANKU_MODEL_ID else "Colab MOSS-Image (ComfyUI)",
+        "active_model_id": active_model_id,
+        "active_variant": RUNNER.active_variant if RUNNER else None,
         "pipeline_loaded": RUNNER._pipeline_loaded if RUNNER else False,
         "preload_weights": RUNNER.preload_weights if RUNNER else False,
         "session_name": RUNNER.session_name if RUNNER else None,
+        "session_ownership": RUNNER.session_ownership if RUNNER else "unknown",
+        "switch_state": RUNNER.switch_state if RUNNER else "idle",
+        "active_job_stage": RUNNER.active_job_stage if RUNNER else "idle",
+        "cache_state": dict(RUNNER._cache_state) if RUNNER else {},
+        "eligibility": eligibility,
         "gpu_type": RUNNER.gpu_type if RUNNER else None,
         "platform": "windows" if IS_WINDOWS else sys.platform,
         "use_wsl": RUNNER.use_wsl if RUNNER else False,
@@ -1369,6 +1895,155 @@ def health_check():
         "last_error": last_error,
         "notice": notice,
     }
+
+
+class ColabSwitchRequest(BaseModel):
+    target_model_id: str
+    variant: Optional[str] = None
+    preload: bool = False
+    allow_user_session_takeover: bool = False
+
+
+class ColabV2GenerateRequest(BaseModel):
+    model_id: str
+    params: Dict[str, Any]
+
+
+class ColabCachePruneRequest(BaseModel):
+    model_id: str
+
+
+@app.get("/api/models")
+def api_list_models():
+    """Return versioned, allowlisted Colab capability descriptors + live runner state."""
+    return {
+        "schema_version": REGISTRY_SCHEMA_VERSION,
+        "active_model_id": RUNNER.active_model_id if RUNNER else JANKU_MODEL_ID,
+        "active_variant": RUNNER.active_variant if RUNNER else None,
+        "session_ownership": RUNNER.session_ownership if RUNNER else "unknown",
+        "cache_state": dict(RUNNER._cache_state) if RUNNER else {},
+        "switch_timings_ms": dict(RUNNER._switch_timings_ms) if RUNNER else {},
+        "models": list_registered_models(),
+    }
+
+
+@app.get("/api/colab/eligibility")
+def api_colab_eligibility(refresh: bool = False):
+    """Report real Colab account subscription / Compute Unit eligibility (Path B1 check)."""
+    if RUNNER is None:
+        return {
+            "tier": "free",
+            "has_compute_units": False,
+            "headless_permitted": False,
+            "detail": "Bridge runner is not initialized; use Free-Tier Notebook Handoff & Import.",
+        }
+    return RUNNER.check_colab_eligibility(force_refresh=refresh)
+
+
+@app.post("/api/switch")
+def api_switch_model(req: ColabSwitchRequest):
+    """Serialized, ownership-aware switch between registered Colab models."""
+    if RUNNER is None:
+        raise HTTPException(status_code=500, detail="Runner has not been initialized.")
+    try:
+        return RUNNER.switch_model(
+            target_model_id=req.target_model_id,
+            variant=req.variant,
+            preload=req.preload,
+            allow_user_takeover=req.allow_user_session_takeover,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except ColabBusyError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except UserOwnedSessionConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ColabPolicyBlockedError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except Exception as exc:
+        safe_err = _sanitize_secret(str(exc))
+        raise HTTPException(status_code=500, detail=safe_err) from exc
+
+
+@app.post("/api/v2/generate")
+def api_generate_v2(req: ColabV2GenerateRequest):
+    """Registry-validated generation endpoint supporting JANKU and MOSS Colab adapters."""
+    try:
+        validated = validate_v2_generate_request(req.model_id, req.params)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    if RUNNER is None:
+        raise HTTPException(status_code=500, detail="Runner has not been initialized.")
+
+    try:
+        result = RUNNER.generate_v2(req.model_id, validated)
+    except ColabBusyError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except UserOwnedSessionConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ColabPolicyBlockedError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except Exception as exc:
+        safe_err = _sanitize_secret(str(exc))
+        logger.error("Error during v2 Colab generation (%s): %s", req.model_id, safe_err)
+        raise HTTPException(status_code=500, detail=safe_err) from exc
+
+    local_path = Path(result["local_path"])
+    resp_format = validated.get("response_format", "b64_json")
+    if resp_format == "image":
+        return FileResponse(
+            path=str(local_path),
+            media_type="image/png",
+            filename=local_path.name,
+            headers={"X-Seed": str(result["seed"])},
+        )
+
+    payload: Dict[str, Any] = {
+        "status": "success",
+        "model_id": req.model_id,
+        "seed": result["seed"],
+        "elapsed_seconds": round(float(result.get("elapsed", 0.0)), 2),
+        "local_path": str(local_path),
+        "remote_path": result.get("remote_path"),
+    }
+    if resp_format == "b64_json":
+        payload["b64_json"] = base64.b64encode(local_path.read_bytes()).decode("utf-8")
+    return JSONResponse(content=payload)
+
+
+@app.post("/api/cancel")
+def api_cancel_job():
+    """Request server-side cancellation when the active adapter genuinely supports it."""
+    if RUNNER is None:
+        return {"cancelled": False, "server_interrupted": False, "mode": "offline", "detail": "Runner not initialized."}
+    return RUNNER.cancel_active_job()
+
+
+@app.get("/api/jobs/current")
+def api_current_job():
+    """Return safe, prompt-free, secret-free execution stage."""
+    if RUNNER is None:
+        return {"stage": "idle", "active_model_id": None, "switch_state": "idle", "locked": False}
+    return {
+        "stage": RUNNER.active_job_stage,
+        "active_model_id": RUNNER.active_model_id,
+        "switch_state": RUNNER.switch_state,
+        "locked": RUNNER._lock.locked(),
+    }
+
+
+@app.post("/api/cache/prune")
+def api_prune_cache(req: ColabCachePruneRequest):
+    """Invalidate cached NVMe weights on Colab VM for the specified model."""
+    if RUNNER is None:
+        raise HTTPException(status_code=500, detail="Runner has not been initialized.")
+    try:
+        return RUNNER.prune_cache(req.model_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=_sanitize_secret(str(exc))) from exc
 
 
 @app.post("/api/bootstrap")
@@ -1390,6 +2065,10 @@ def api_trigger_bootstrap(force_new: bool = False, preload: bool = False):
             "session_name": RUNNER.session_name,
             "gpu_type": RUNNER.gpu_type,
         }
+    except ColabPolicyBlockedError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except UserOwnedSessionConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except Exception as exc:
         safe_err = _sanitize_secret(str(exc))
         raise HTTPException(

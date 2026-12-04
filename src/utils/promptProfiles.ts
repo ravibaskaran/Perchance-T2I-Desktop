@@ -20,6 +20,7 @@ export interface PromptProfile {
 export const PROFILE_KEYS = {
     generic: 'generic-model-unverified',
     colabPepper0: 'proxy:colab-pepper0',
+    colabMoss: 'proxy:colab-moss-image',
     proxyWorker: 'proxy:worker',
     pollinationsImage: 'pollinations:image-adapter',
     freeLlmImage: 'freellm:image-adapter',
@@ -53,6 +54,20 @@ const PROFILES: readonly PromptProfile[] = [
         evidence: [
             'colabimageapi/pepper0_colab_api.py: generate() forwards positive_prompt and negative_prompt to the Diffusers pipeline and prepends pepper0 when auto_trigger is on',
             'src/stores/modelsStore.ts: MODEL_PRESETS colab-pepper0-janku sends positive_prompt, negative_prompt, lora_strength and auto_trigger',
+        ],
+    },
+    {
+        id: PROFILE_KEYS.colabMoss,
+        kind: 'exact',
+        version: 1,
+        label: 'Colab ComfyUI workflow: MOSS-Image (SFT / Base)',
+        guidance:
+            'This target is MOSS-Image running on Google Colab via ComfyUI (SFT or Base INT8 ConvRot with Qwen3.5 text encoding). It accepts long natural-language descriptions, lighting and camera details, and a separate negative prompt. When performing an Edit workflow, describe only what to change while keeping unchanged scene elements preserved. Do not add SDXL trigger tokens or weighting parentheses.',
+        source: 'Notebook and bridge inspection',
+        capturedAt: '2026-12-04',
+        evidence: [
+            'colabimageapi/moss_colab_adapter.py: build_moss_comfy_workflow uses CLIPTextEncode or TextEncodeMOSSImageEdit with positive and negative inputs',
+            'src/utils/colabRegistry.ts: colab-moss-image capability descriptor for T2I and single-image Edit',
         ],
     },
     {
