@@ -5,7 +5,7 @@ import { mount, flushPromises } from '@vue/test-utils';
 import PrimeVue from 'primevue/config';
 import Tooltip from 'primevue/tooltip';
 import { localStoragePlugin } from '../persistencePlugin';
-import { useModelsStore, COLAB_PEPPER0_MODEL_ID } from '../../stores/modelsStore';
+import { COLAB_PEPPER0_MODEL_ID } from '../../stores/modelsStore';
 import { useGeneratorStore } from '../../stores/generatorStore';
 import ControlPanel from '../../components/ControlPanel.vue';
 import ImagePreview from '../../components/ImagePreview.vue';
@@ -66,7 +66,7 @@ async function mountControlPanel() {
     return wrapper;
 }
 
-describe('Pepper0 Colab UI & ImagePreview', () => {
+describe('JANKU notebook UI and ImagePreview', () => {
     beforeEach(() => {
         const pinia = createPinia();
         pinia.use(localStoragePlugin);
@@ -92,95 +92,30 @@ describe('Pepper0 Colab UI & ImagePreview', () => {
         genStore.isGenerating = true;
         await nextTick();
         expect(findGenerationButton()?.text()).toContain('Generating…');
-
     });
 
-    it('renders single-server Start / Stop / Check controls, Civitai hint, and no Ref Img badge on Colab model', async () => {
-        invokeMock.mockImplementation(async (cmd: string) => {
-            if (cmd === 'colab_default_repo_path') return 'E:\\tmp\\pepper0-colab-api';
-            if (cmd === 'civitai_token_status') {
-                return { configured: false, source: 'none', keyringAvailable: true };
-            }
-            if (cmd === 'colab_running_ports') return [2504];
-            if (cmd === 'colab_start_server') {
-                return {
-                    port: 2504,
-                    pid: 4321,
-                    sharedSession: true,
-                    alreadyOnline: true,
-                    message: 'Colab server on :2504 is online.',
-                };
-            }
-            if (cmd === 'custom_http_request') {
-                return { ok: true, status: 200, bodyText: '{"status":"ok"}' };
-            }
-            if (cmd === 'colab_stop_all') return undefined;
-            return { configured: false, source: 'none', keyringAvailable: true };
-        });
+    it('renders the manual notebook actions for JANKU without bridge or Civitai controls', async () => {
+        invokeMock.mockResolvedValue({ configured: false, source: 'none', keyringAvailable: true });
 
-        const modelsStore = useModelsStore();
         const genStore = useGeneratorStore();
         genStore.config.model = COLAB_PEPPER0_MODEL_ID;
-        modelsStore.colabManagedPorts = [2504];
 
         const cp = await mountControlPanel();
 
-        // initColabEnvironment runs on mount and detects default repo path
-        expect(invokeMock).toHaveBeenCalledWith('colab_default_repo_path', undefined);
-        expect(invokeMock).toHaveBeenCalledWith('civitai_token_status', undefined);
-        expect(modelsStore.colabRepoPath).toBe('E:\\tmp\\pepper0-colab-api');
-
-        const strip = cp.get('[data-testid="colab-status-bar"]');
-        const buttonLabels = strip.findAll('button').map((b) => b.text().trim());
-        expect(buttonLabels).toEqual(['Check', 'Start', 'Stop']);
-        expect(strip.text()).not.toContain('Start All');
-        expect(strip.text()).not.toContain('Stop All');
-
-        // Civitai token missing hint appears and opens Local Colab settings tab on click
-        const civitaiHint = cp.find('[data-testid="pepper0-civitai-hint"]');
-        expect(civitaiHint.exists()).toBe(true);
-        await civitaiHint.trigger('click');
-        await flushPromises();
-        const mm = cp.findComponent({ name: 'ModelManager' });
-        expect(mm.props('visible')).toBe(true);
-        expect(mm.props('initialTab')).toBe('colab');
-
-        modelsStore.civitaiTokenStatus = { configured: true, source: 'credential_manager', keyringAvailable: true };
-        await flushPromises();
+        expect(cp.find('[data-testid="colab-status-bar"]').exists()).toBe(false);
         expect(cp.find('[data-testid="pepper0-civitai-hint"]').exists()).toBe(false);
+        expect(cp.find('[data-testid="colab-notebook-panel"]').exists()).toBe(true);
+        expect(cp.get('[data-testid="colab-open-notebook"]').text()).toContain('Open notebook');
+        expect(cp.get('[data-testid="colab-unverified-badge"]').text()).toContain('Unverified');
 
-        // Switch to Paid Bridge mode to exercise Check / Start / Stop server wiring
-        modelsStore.colabExecutionMode = 'eligible_bridge';
-        await flushPromises();
+        const labels = cp.findAll('button').map((button) => button.text().trim());
+        expect(labels).toContain('Prepare values');
+        expect(labels).toContain('Import image');
+        expect(labels).not.toContain('Start');
+        expect(labels).not.toContain('Stop');
+        expect(labels).not.toContain('Check');
 
-        // Button actions wire to single-server store actions
-        const checkBtn = strip.findAll('button').find((b) => b.text().trim() === 'Check')!;
-        await checkBtn.trigger('click');
-        await flushPromises();
-        expect(invokeMock).toHaveBeenCalledWith(
-            'custom_http_request',
-            expect.objectContaining({
-                request: expect.objectContaining({ url: 'http://127.0.0.1:2504/health' }),
-            })
-        );
-
-        const startBtn = strip.findAll('button').find((b) => b.text().trim() === 'Start')!;
-        await startBtn.trigger('click');
-        await flushPromises();
-        expect(invokeMock).toHaveBeenCalledWith(
-            'colab_start_server',
-            expect.objectContaining({
-                repoPath: 'E:\\tmp\\pepper0-colab-api',
-                scriptName: 'run_pepper0_colab_api.bat',
-            })
-        );
-
-        const stopBtn = strip.findAll('button').find((b) => b.text().trim() === 'Stop')!;
-        await stopBtn.trigger('click');
-        await flushPromises();
-        expect(invokeMock).toHaveBeenCalledWith('colab_stop_all', undefined);
-
-        // Proxy dropdown does not tag Colab model with Ref Img
+        // Proxy dropdown does not tag the JANKU notebook model with Ref Img
         const select = cp.getComponent('[data-testid="proxy-model-select"]');
         await select.find('.p-select-dropdown').trigger('click');
         await flushPromises();
@@ -289,7 +224,28 @@ describe('Pepper0 Colab UI & ImagePreview', () => {
         expect(genStore.config.autoTrigger).toBe(true);
     });
 
-    it('mentions port 2504 cleanly in ImagePreview on :2504 connection errors', () => {
+    it('opens and closes the import dialog without leaving the notebook panel', async () => {
+        invokeMock.mockResolvedValue({ configured: false, source: 'none', keyringAvailable: true });
+        const genStore = useGeneratorStore();
+        genStore.config.model = COLAB_PEPPER0_MODEL_ID;
+        const cp = await mountControlPanel();
+
+        const trigger = cp.get('[data-testid="colab-import-btn"]');
+        expect(cp.find('[data-testid="colab-import-dialog"]').exists()).toBe(false);
+
+        await trigger.trigger('click');
+        await flushPromises();
+        const dialog = cp.get('[data-testid="colab-import-dialog"]');
+        expect(dialog.attributes('role')).toBe('dialog');
+        expect(dialog.attributes('aria-modal')).toBe('true');
+        expect(cp.get('[data-testid="colab-import-file-input"]').attributes('accept')).toContain('image/webp');
+
+        await dialog.trigger('keydown', { key: 'Escape' });
+        await flushPromises();
+        expect(cp.find('[data-testid="colab-import-dialog"]').exists()).toBe(false);
+    });
+
+    it('mentions the custom endpoint neutrally in ImagePreview on :2504 connection errors', () => {
         const genStore = useGeneratorStore();
         const group = genStore.findOrCreateGroup({
             provider: 'proxy',
@@ -323,10 +279,11 @@ describe('Pepper0 Colab UI & ImagePreview', () => {
         });
 
         const text = wrapper.text();
-        expect(text).toContain('port 2504');
-        expect(text).toContain('ColabImageAPI');
+        expect(text).toContain('configured custom endpoint did not respond');
+        expect(text).toContain('Endpoints and Colab Notebooks');
+        expect(text).not.toContain('ColabImageAPI');
+        expect(text).not.toContain('Start');
         expect(text).not.toContain('2506');
-        expect(text).not.toContain('ports 2504 to 2506');
     });
 
     it('keeps the trailing lines of long generation errors available for inspection', () => {

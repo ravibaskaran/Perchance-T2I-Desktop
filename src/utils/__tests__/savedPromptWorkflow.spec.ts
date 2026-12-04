@@ -6,8 +6,10 @@ import Tooltip from 'primevue/tooltip';
 import { nextTick } from 'vue';
 import { useGeneratorStore } from '../../stores/generatorStore';
 import { useStylesStore } from '../../stores/stylesStore';
+import { COLAB_MOSS_MODEL_ID } from '../../stores/modelsStore';
 import { buildInspectionRecord } from '../generationSnapshot';
 import SavedPromptDock from '../../components/SavedPromptDock.vue';
+import BrowseImagesView from '../../components/BrowseImagesView.vue';
 import * as api from '../textToImageApi';
 import * as imageCache from '../imageCache';
 import * as translate from '../translate';
@@ -331,5 +333,155 @@ describe('Phase 1: Saved-prompt workflow and immutable snapshots', () => {
         expect(store.config.seed).toBe(777);
         expect(store.config.useSeed).toBe(true);
         expect(genSpy).not.toHaveBeenCalled();
+    });
+
+    it('shows import provenance and seed source for imported images while legacy images render unchanged', async () => {
+        const store = useGeneratorStore();
+        const group = store.findOrCreateGroup({
+            provider: 'proxy',
+            prompt: 'imported prompt',
+            negative: '',
+            artStyle: 'No Style',
+            model: COLAB_MOSS_MODEL_ID,
+            guidanceScale: 3,
+            width: 1024,
+            height: 1024,
+            language: 'en',
+        });
+
+        const makeImage = (id: string, seed: number, provenance: 'embedded' | 'user_confirmed' | 'unknown') => ({
+            id,
+            seed,
+            seedSource: provenance,
+            path: `blob:${id}`,
+            createdAt: new Date(),
+            status: 'completed' as const,
+            likes: 0,
+            snapshot: {
+                version: 1 as const,
+                provider: 'proxy' as const,
+                modelId: COLAB_MOSS_MODEL_ID,
+                modelName: 'Colab MOSS-Image',
+                endpointLabel: 'Colab Notebook (Browser)',
+                provenance,
+                requested: {
+                    prompt: 'imported prompt',
+                    negative: '',
+                    language: 'en',
+                    guidanceScale: 3,
+                    width: 1024,
+                    height: 1024,
+                    useSeed: seed >= 0,
+                    requestedSeed: seed,
+                    count: 1,
+                },
+                resolved: {
+                    prompt: 'imported prompt',
+                    negative: '',
+                    effectiveGuidanceScale: 3,
+                },
+                capturedAt: '2026-12-04T10:00:00.000Z',
+            },
+        });
+
+        store.addImageToGroup(group.id, makeImage('import-embedded', 777, 'embedded'));
+        store.addImageToGroup(group.id, makeImage('import-confirmed', 888, 'user_confirmed'));
+        store.addImageToGroup(group.id, makeImage('import-unknown', -1, 'unknown'));
+        store.addImageToGroup(group.id, {
+            id: 'legacy-image',
+            seed: 42,
+            path: 'blob:legacy',
+            createdAt: new Date(),
+            status: 'completed',
+            likes: 0,
+        });
+        store.selectGroup(group);
+
+        const wrapper = mount(SavedPromptDock, {
+            global: { plugins: [PrimeVue], directives: { tooltip: Tooltip } },
+        });
+        await flushPromises();
+        await wrapper.get('[data-testid="toggle-details"]').trigger('click');
+
+        const expectations: Array<[string, string, string]> = [
+            ['import-embedded', 'Imported: values read from the file', 'read from the file'],
+            ['import-confirmed', 'Imported: values you confirmed', 'you confirmed'],
+            ['import-unknown', 'Imported: values unknown', 'unknown'],
+        ];
+        for (const [id, provenance, source] of expectations) {
+            store.selectImage(group.images.find((image) => image.id === id)!);
+            await nextTick();
+            await flushPromises();
+            expect(wrapper.get('[data-testid="dock-import-provenance"]').text()).toBe(provenance);
+            expect(wrapper.get('[data-testid="dock-details"]').text()).toContain(`(${source})`);
+        }
+
+        // An older image with no provenance keeps its previous rendering.
+        store.selectImage(group.images.find((image) => image.id === 'legacy-image')!);
+        await nextTick();
+        await flushPromises();
+        expect(wrapper.find('[data-testid="dock-import-provenance"]').exists()).toBe(false);
+        expect(wrapper.get('[data-testid="dock-details"]').text()).toContain('(unverified)');
+        expect(wrapper.get('[data-testid="dock-details"]').text()).not.toContain('Imported:');
+    });
+
+    it('shows import provenance in the Library inspector for imported images', async () => {
+        const store = useGeneratorStore();
+        const group = store.findOrCreateGroup({
+            provider: 'proxy',
+            prompt: 'library imported prompt',
+            negative: '',
+            artStyle: 'No Style',
+            model: COLAB_MOSS_MODEL_ID,
+            guidanceScale: 3,
+            width: 1024,
+            height: 1024,
+            language: 'en',
+        });
+        store.addImageToGroup(group.id, {
+            id: 'library-import',
+            seed: 777,
+            seedSource: 'embedded',
+            path: 'blob:library-import',
+            createdAt: new Date(),
+            status: 'completed',
+            likes: 0,
+            snapshot: {
+                version: 1 as const,
+                provider: 'proxy' as const,
+                modelId: COLAB_MOSS_MODEL_ID,
+                modelName: 'Colab MOSS-Image',
+                endpointLabel: 'Colab Notebook (Browser)',
+                provenance: 'embedded' as const,
+                requested: {
+                    prompt: 'library imported prompt',
+                    negative: '',
+                    language: 'en',
+                    guidanceScale: 3,
+                    width: 1024,
+                    height: 1024,
+                    useSeed: true,
+                    requestedSeed: 777,
+                    count: 1,
+                },
+                resolved: {
+                    prompt: 'library imported prompt',
+                    negative: '',
+                    effectiveGuidanceScale: 3,
+                },
+                capturedAt: '2026-12-04T10:00:00.000Z',
+            },
+        });
+        store.selectGroup(group);
+
+        const wrapper = mount(BrowseImagesView, {
+            global: { plugins: [PrimeVue], directives: { tooltip: Tooltip }, stubs: { teleport: true } },
+        });
+        await flushPromises();
+
+        expect(wrapper.get('[data-testid="browse-import-provenance"]').text()).toBe(
+            'Imported: values read from the file'
+        );
+        expect(wrapper.text()).toContain('(read from the file)');
     });
 });

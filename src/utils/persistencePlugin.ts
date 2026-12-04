@@ -14,7 +14,7 @@ export function localStoragePlugin(context: PiniaPluginContext) {
         return;
     }
 
-    // Transient runtime keys that must never survive app restarts
+    // Transient runtime keys that must never survive app restarts.
     const transientKeysByStore: Record<string, string[]> = {
         generator: [
             'isGenerating',
@@ -28,12 +28,22 @@ export function localStoragePlugin(context: PiniaPluginContext) {
         ],
         theme: ['systemPrefersDark'],
         models: [
+            'colabExecutionMode',
+            'colabEligibility',
             'colabHealth',
             'colabStatusDetail',
             'colabLogs',
             'colabManagedPorts',
             'colabStartingAll',
             'colabStartAllCancelled',
+            'colabSwitchInFlight',
+            'colabSwitchState',
+            'colabSessionOwnership',
+            'colabCacheState',
+            'colabRegisteredCapabilities',
+            'colabRepoPath',
+            'colabSharedSession',
+            'colabPreloadWeights',
             'civitaiTokenStatus',
         ],
         moss: ['spaceStatus', 'statusDetail', 'progressMessage', 'tokenStatus', 'isPinging', 'isInspecting'],
@@ -43,12 +53,19 @@ export function localStoragePlugin(context: PiniaPluginContext) {
 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const sanitizeState = (id: string, raw: Record<string, any>): Record<string, any> => {
-        const excluded = transientKeysByStore[id];
-        if (!excluded || excluded.length === 0) return raw;
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         const copy: Record<string, any> = { ...raw };
-        for (const k of excluded) {
-            delete copy[k];
+        const excluded = transientKeysByStore[id];
+        if (excluded) {
+            for (const k of excluded) {
+                delete copy[k];
+            }
+        }
+        if (id === 'generator' && 'lastColabHandoff' in copy) {
+            const handoff = copy.lastColabHandoff;
+            if (handoff != null && (typeof handoff !== 'object' || !Array.isArray(handoff.fields))) {
+                copy.lastColabHandoff = null;
+            }
         }
         return copy;
     };

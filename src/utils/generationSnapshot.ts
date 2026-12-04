@@ -3,7 +3,8 @@ import type { ScratchpadPlacement } from '../stores/scratchpadStore';
 
 export type ProviderId = 'proxy' | 'pollinations' | 'freellm' | 'moss';
 export type MossMode = 'draft_3step' | 'fast_6step' | 'quality_cfg';
-export type SeedSource = 'client' | 'server' | 'unknown';
+export type SeedSource = 'client' | 'server' | 'embedded' | 'user_confirmed' | 'unknown';
+export type SnapshotProvenance = 'embedded' | 'user_confirmed' | 'unknown';
 
 export interface GenerationSnapshot {
     version: 1;
@@ -11,6 +12,8 @@ export interface GenerationSnapshot {
     modelId: string;
     modelName: string;
     endpointLabel: string;
+    provenance?: SnapshotProvenance;
+    metadataNote?: string;
     requested: {
         prompt: string;
         negative: string;
@@ -61,6 +64,10 @@ export interface InspectedRecord {
     translatedFromLanguage?: string;
     provider: ProviderId | 'unknown';
     providerLabel: string;
+    /** Raw endpoint label from the file, when the chunk carries one. */
+    endpointLabel?: string;
+    provenance?: SnapshotProvenance;
+    metadataNote?: string;
     modelId?: string;
     modelName: string;
     artStyle?: string;
@@ -148,6 +155,9 @@ export function buildInspectionRecord(
             translatedFromLanguage: snap.resolved.translatedFromLanguage,
             provider: snap.provider,
             providerLabel: formatProviderLabel(snap.provider, snap.endpointLabel),
+            endpointLabel: snap.endpointLabel,
+            provenance: snap.provenance,
+            metadataNote: snap.metadataNote,
             modelId: snap.modelId,
             modelName: snap.modelName,
             artStyle: snap.requested.artStyle,

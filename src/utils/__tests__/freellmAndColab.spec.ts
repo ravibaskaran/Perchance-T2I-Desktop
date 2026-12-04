@@ -12,6 +12,7 @@ import {
 } from '../../stores/freellmStore';
 import {
     useModelsStore,
+    COLAB_MOSS_MODEL_ID,
     COLAB_PEPPER0_MODEL_ID,
     LEGACY_COLAB_MODEL_NAMES,
 } from '../../stores/modelsStore';
@@ -39,7 +40,7 @@ vi.mock('primevue/useconfirm', () => ({
     useConfirm: () => ({ require: vi.fn() }),
 }));
 
-describe('FreeLLMAPI, headless shared Colab, and scalable provider UI', () => {
+describe('FreeLLMAPI, custom endpoints, and manual notebook workflow', () => {
     beforeEach(() => {
         const pinia = createPinia();
         pinia.use(localStoragePlugin);
@@ -157,100 +158,77 @@ describe('FreeLLMAPI, headless shared Colab, and scalable provider UI', () => {
         expect(img?.snapshot?.endpointLabel).toBe('cloudflare/@cf/black-forest-labs/flux-1-schnell');
     });
 
-    it('launches Pepper0 Colab server headlessly on :2504, supports preload fallback, and serializes GPU lock', async () => {
-        invokeMock.mockResolvedValue({
-            port: 2504,
-            pid: 12345,
-            sharedSession: true,
-            message: 'Started pepper0_colab_api.py silently on :2504',
+    it('serializes custom endpoint step, LoRA and trigger literals without inventing values', async () => {
+        let capturedBody = '';
+        invokeMock.mockImplementation(async (cmd: string, args: any) => {
+            if (cmd === 'custom_http_request') {
+                capturedBody = args.request.body;
+                return {
+                    status: 200,
+                    statusText: 'OK',
+                    ok: true,
+                    contentType: 'application/json',
+                    bodyBase64: '',
+                    bodyText: JSON.stringify({
+                        b64_json: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
+                    }),
+                };
+            }
+            return null;
         });
+        vi.spyOn(imageCache, 'saveToCache').mockResolvedValue();
+        vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock-custom-endpoint');
 
         const modelsStore = useModelsStore();
-        modelsStore.setColabRepoPath('E:\\tmp\\pepper0-colab-api');
-        modelsStore.colabSharedSession = true;
-
-        await modelsStore.launchColabScript('run_pepper0_colab_api.bat');
-        expect(invokeMock).toHaveBeenCalledWith('colab_start_server', {
-            repoPath: 'E:\\tmp\\pepper0-colab-api',
-            scriptName: 'run_pepper0_colab_api.bat',
-            sharedSession: true,
-            preloadWeights: false,
+        const custom = modelsStore.addCustomModel({
+            name: 'Local REST endpoint',
+            url: 'https://example.com/generate',
+            method: 'POST',
+            headers: '',
+            payload:
+                '{"prompt":"{prompt}","negative_prompt":"{negative}","width":{width},"height":{height},"steps":{steps},"cfg":{cfg},"seed":{seed},"lora_strength":{lora_strength},"auto_trigger":{auto_trigger}}',
+            responseType: 'json',
+            imageField: 'b64_json',
+            errorField: 'detail',
+            enabled: true,
         });
-        expect(modelsStore.colabHealth['http://127.0.0.1:2504']).toBe('checking');
 
-        invokeMock.mockResolvedValueOnce({
-            port: 2504,
-            pid: null,
-            sharedSession: true,
-            alreadyOnline: true,
-            message: 'Colab server on :2504 is already online.',
+        const genStore = useGeneratorStore();
+        genStore.config.provider = 'proxy';
+        genStore.config.model = custom.id;
+        genStore.config.prompt = 'anime knight';
+        genStore.config.negative = 'blurry';
+        genStore.config.artStyle = 'No Style';
+        genStore.config.guidanceScale = 5.5;
+        genStore.config.width = 832;
+        genStore.config.height = 1216;
+        genStore.config.steps = 28;
+        genStore.config.loraStrength = 0.85;
+        genStore.config.autoTrigger = false;
+        genStore.config.seed = 42;
+        genStore.config.useSeed = true;
+        genStore.config.count = 1;
+
+        await genStore.generate();
+
+        const parsed = JSON.parse(capturedBody);
+        expect(parsed).toEqual({
+            prompt: 'anime knight',
+            negative_prompt: 'blurry',
+            width: 832,
+            height: 1216,
+            steps: 28,
+            cfg: 5.5,
+            seed: 42,
+            lora_strength: 0.85,
+            auto_trigger: false,
         });
-        await modelsStore.launchColabScript('run_pepper0_colab_api.bat', { preloadWeights: true });
-        expect(modelsStore.colabHealth['http://127.0.0.1:2504']).toBe('online');
-
-        // Verify startColabServer orchestrates :2504
-        invokeMock.mockImplementation(async (cmd: string, args: any) => {
-            if (cmd === 'colab_start_server') {
-                expect(args.scriptName).toBe('run_pepper0_colab_api.bat');
-                return { port: 2504, pid: 2504, sharedSession: true, alreadyOnline: true, message: 'ok' };
-            }
-            return [];
-        });
-        const summary = await modelsStore.startColabServer();
-        expect(summary).toContain(':2504');
-        expect(summary).toContain('online');
-
-        // Verify preloadColabWeights() calls POST /api/bootstrap?preload=true first
-        invokeMock.mockImplementation(async (cmd: string, args: any) => {
-            if (cmd === 'custom_http_request' && args.request.url === 'http://127.0.0.1:2504/api/bootstrap?preload=true') {
-                expect(args.request.method).toBe('POST');
-                return { ok: true, status: 200, bodyText: '{"status":"ready"}' };
-            }
-            return [];
-        });
-        const directPreload = await modelsStore.preloadColabWeights();
-        expect(directPreload.ok).toBe(true);
-
-        // Verify preloadColabWeights() falls back to eager restart when /api/bootstrap fails
-        let restartedWithPreload = false;
-        invokeMock.mockImplementation(async (cmd: string, args: any) => {
-            if (cmd === 'custom_http_request' && args.request.url === 'http://127.0.0.1:2504/api/bootstrap?preload=true') {
-                return { ok: false, status: 503, bodyText: 'unavailable' };
-            }
-            if (cmd === 'colab_stop_all') {
-                return undefined;
-            }
-            if (cmd === 'colab_start_server') {
-                restartedWithPreload = Boolean(args.preloadWeights);
-                return { port: 2504, pid: 2504, sharedSession: true, alreadyOnline: true, message: 'restarted' };
-            }
-            return [];
-        });
-        const fallbackPreload = await modelsStore.preloadColabWeights();
-        expect(restartedWithPreload).toBe(true);
-        expect(fallbackPreload.ok).toBe(true);
-
-        // Verify GPU lock prevents overlapping tasks
-        let active = 0;
-        let maxActive = 0;
-        await Promise.all([
-            modelsStore.runWithColabLock(async () => {
-                active++;
-                maxActive = Math.max(maxActive, active);
-                await new Promise((r) => setTimeout(r, 15));
-                active--;
-            }),
-            modelsStore.runWithColabLock(async () => {
-                active++;
-                maxActive = Math.max(maxActive, active);
-                await new Promise((r) => setTimeout(r, 10));
-                active--;
-            }),
-        ]);
-        expect(maxActive).toBe(1);
+        expect(genStore.selectedImage?.snapshot?.requested.steps).toBe(28);
+        expect(genStore.selectedImage?.snapshot?.requested.loraStrength).toBe(0.85);
+        expect(genStore.selectedImage?.snapshot?.requested.autoTrigger).toBe(false);
     });
 
-    it('migrates legacy Colab models idempotently, resolves legacy names, and keeps Civitai token out of localStorage', async () => {
+    it('migrates legacy notebook models to MOSS idempotently, resolves legacy names, and keeps an explicit JANKU selection', async () => {
         const modelsStore = useModelsStore();
         modelsStore.customModels = [
             {
@@ -309,12 +287,8 @@ describe('FreeLLMAPI, headless shared Colab, and scalable provider UI', () => {
 
         const first = modelsStore.migrateLegacyColabModels();
         expect(first).toEqual({ removed: 3, added: true });
-        expect(modelsStore.customModels.map((m) => m.id)).toEqual([
-            COLAB_PEPPER0_MODEL_ID,
-            'user-custom-rest',
-        ]);
+        expect(modelsStore.customModels.map((m) => m.id)).toEqual([COLAB_MOSS_MODEL_ID, 'user-custom-rest']);
 
-        // Idempotent second call preserves everything without duplicating
         const second = modelsStore.migrateLegacyColabModels();
         expect(second).toEqual({ removed: 0, added: false });
         expect(modelsStore.customModels).toHaveLength(2);
@@ -325,44 +299,23 @@ describe('FreeLLMAPI, headless shared Colab, and scalable provider UI', () => {
         expect(modelsStore.getModelName('colab-qwen-image-2-1')).toBe('Colab Qwen-Image-2.1 (Legacy)');
         expect(modelsStore.getModelName('colab-minimax-h3-image')).toBe('Colab MiniMax H3-Image (Legacy)');
 
-        // Civitai token status & initColabEnvironment + transient persistence exclusion
-        const secretToken = 'civitai_secret_token_abc123';
-        invokeMock.mockImplementation(async (cmd: string, args: any) => {
-            if (cmd === 'colab_default_repo_path') {
-                return 'E:\\tmp\\pepper0-colab-api';
-            }
-            if (cmd === 'civitai_set_token') {
-                expect(args.token).toBe(secretToken);
-                return { configured: true, source: 'credential_manager', keyringAvailable: true };
-            }
-            if (cmd === 'civitai_token_status') {
-                return { configured: true, source: 'credential_manager', keyringAvailable: true };
-            }
-            if (cmd === 'civitai_clear_token') {
-                return { configured: false, source: 'none', keyringAvailable: true };
-            }
-            return [];
-        });
+        // A legacy draft id maps to MOSS.
+        const genStore = useGeneratorStore();
+        genStore.config.provider = 'proxy';
+        genStore.config.model = 'colab-qwen-image-2-1';
+        await genStore.loadHistoryImages();
+        expect(genStore.config.model).toBe(COLAB_MOSS_MODEL_ID);
 
-        modelsStore.setColabRepoPath('E:\\tmp\\colabimageapi');
-        modelsStore.colabPreloadWeights = true;
-        await modelsStore.saveCivitaiToken(secretToken);
+        // An explicit JANKU selection survives the environment sync.
+        genStore.config.provider = 'proxy';
+        genStore.config.model = COLAB_PEPPER0_MODEL_ID;
+        modelsStore.colabActiveModelId = COLAB_PEPPER0_MODEL_ID;
         await modelsStore.initColabEnvironment();
-
-        expect(modelsStore.colabRepoPath).toBe('E:\\tmp\\pepper0-colab-api');
-        expect(modelsStore.civitaiTokenStatus.configured).toBe(true);
-        await nextTick();
-
-        const persistedModels = localStorage.getItem('models') || '';
-        expect(persistedModels).not.toContain(secretToken);
-        expect(persistedModels).not.toContain('civitaiTokenStatus');
-        expect(JSON.parse(persistedModels).colabPreloadWeights).toBe(true);
-
-        await modelsStore.clearCivitaiToken();
-        expect(modelsStore.civitaiTokenStatus.configured).toBe(false);
+        expect(genStore.config.model).toBe(COLAB_PEPPER0_MODEL_ID);
+        expect(modelsStore.colabActiveModelId).toBe(COLAB_PEPPER0_MODEL_ID);
     });
 
-    it('renders cascading provider dropdown and 2-pane settings navigation rail cleanly', async () => {
+    it('renders the cascading provider dropdown and the Endpoints & Colab Notebooks settings rail', async () => {
         invokeMock.mockResolvedValue({ configured: false, source: 'none', keyringAvailable: true });
 
         const cp = mount(ControlPanel, {
@@ -394,19 +347,18 @@ describe('FreeLLMAPI, headless shared Colab, and scalable provider UI', () => {
         await flushPromises();
         expect(mm.find('[data-testid="settings-nav-freellm"]').exists()).toBe(true);
         expect(mm.find('[data-testid="settings-nav-custom"]').exists()).toBe(false);
-        expect(mm.find('[data-testid="settings-nav-colab"]').exists()).toBe(true);
+        const colabNav = mm.get('[data-testid="settings-nav-colab"]');
+        expect(colabNav.text()).toContain('Endpoints & Colab Notebooks');
         const buttonLabels = mm.findAll('button').map((b) => b.text());
         expect(buttonLabels).toContain('New Model');
-        expect(buttonLabels.some((l) => l.includes('Restore'))).toBe(true);
+        expect(buttonLabels).toContain('Restore notebook models');
         expect(mm.text()).toContain('Colab JANKU v5 + Pepper0');
+        expect(mm.text()).toContain('Colab MOSS-Image');
     });
 
-    it('keeps the Colab status strip compact and prompt textareas at 3/2 rows', async () => {
+    it('keeps prompt textareas at 3/2 rows and shows no bridge status strip', async () => {
         invokeMock.mockResolvedValue([2504]);
 
-        const modelsStore = useModelsStore();
-        modelsStore.setColabRepoPath('E:\\tmp\\pepper0-colab-api');
-        modelsStore.colabManagedPorts = [2504];
         const genStore = useGeneratorStore();
         genStore.config.model = COLAB_PEPPER0_MODEL_ID;
 
@@ -418,17 +370,43 @@ describe('FreeLLMAPI, headless shared Colab, and scalable provider UI', () => {
         });
         await flushPromises();
 
-        const strip = cp.get('[data-testid="colab-status-bar"]');
-        expect(strip.text()).toContain('COLAB:');
-        const buttonLabels = strip.findAll('button').map((b) => b.text());
-        expect(buttonLabels).toContain('Check');
-        expect(buttonLabels.some((l) => l.startsWith('Start'))).toBe(true);
-        expect(buttonLabels.some((l) => l.startsWith('Stop'))).toBe(true);
-
+        expect(cp.find('[data-testid="colab-status-bar"]').exists()).toBe(false);
+        expect(cp.find('[data-testid="colab-handoff-strip"]').exists()).toBe(false);
         const textareas = cp.findAll('textarea.prompt-input');
         expect(textareas).toHaveLength(2);
         expect(textareas[0].attributes('rows')).toBe('3');
         expect(textareas[1].attributes('rows')).toBe('2');
+        expect(genStore.isGenerating).toBe(false);
+    });
+
+    it('never calls a retired Colab command when preparing notebook values', async () => {
+        invokeMock.mockResolvedValue({ configured: false, source: 'none', keyringAvailable: true });
+        const genStore = useGeneratorStore();
+        genStore.config.provider = 'proxy';
+        genStore.config.model = COLAB_MOSS_MODEL_ID;
+        genStore.config.prompt = 'manual only';
+
+        const cp = mount(ControlPanel, {
+            global: { plugins: [PrimeVue], directives: { tooltip: Tooltip }, stubs: { teleport: true } },
+        });
+        await flushPromises();
+        await cp.get('[data-testid="colab-handoff-btn"]').trigger('click');
+        await flushPromises();
+
+        expect(genStore.lastColabHandoff?.modelId).toBe(COLAB_MOSS_MODEL_ID);
+        const invokedCommands = invokeMock.mock.calls.map(([cmd]) => cmd);
+        for (const retired of [
+            'colab_start_server',
+            'colab_stop_server',
+            'colab_stop_all',
+            'colab_running_ports',
+            'colab_default_repo_path',
+            'civitai_token_status',
+            'civitai_set_token',
+            'civitai_clear_token',
+        ]) {
+            expect(invokedCommands, retired).not.toContain(retired);
+        }
     });
 
     it('clears persisted isGenerating lock and interrupted pending images on startup and cancel', async () => {

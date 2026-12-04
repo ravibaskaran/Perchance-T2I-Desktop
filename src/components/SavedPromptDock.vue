@@ -140,6 +140,29 @@ const resolvedNegativeDiffers = computed(() => {
     return rec.resolvedNegative.trim() !== rec.negativePrompt.trim();
 });
 
+/** Import provenance only; older images without it keep their previous rendering. */
+const importProvenanceLabel = (provenance: string): string => {
+    switch (provenance) {
+        case 'embedded':
+            return 'Imported: values read from the file';
+        case 'user_confirmed':
+            return 'Imported: values you confirmed';
+        default:
+            return 'Imported: values unknown';
+    }
+};
+
+const seedSourceText = (source?: string): string => {
+    switch (source) {
+        case 'embedded':
+            return 'read from the file';
+        case 'user_confirmed':
+            return 'you confirmed';
+        default:
+            return 'unknown';
+    }
+};
+
 const handleCopyPrompt = async () => {
     const rec = inspectedRecord.value;
     if (!rec?.displayPrompt) return;
@@ -415,11 +438,18 @@ defineExpose({
                             <span class="detail-label">Size</span>
                             <span class="detail-value tabular">{{ inspectedRecord.width }}x{{ inspectedRecord.height }}</span>
                         </div>
+                        <div class="detail-row" v-if="inspectedRecord.provenance">
+                            <span class="detail-label">Values</span>
+                            <span class="detail-value" data-testid="dock-import-provenance">{{ importProvenanceLabel(inspectedRecord.provenance) }}</span>
+                        </div>
                         <div class="detail-row" v-if="typeof inspectedRecord.seed === 'number'">
                             <span class="detail-label">Seed</span>
                             <span class="detail-value tabular">
                                 {{ inspectedRecord.seed >= 0 ? inspectedRecord.seed : 'Random' }}
-                                <span v-if="inspectedRecord.seedSource === 'unknown'" class="muted-text">(unverified)</span>
+                                <span v-if="inspectedRecord.provenance" class="muted-text">
+                                    ({{ seedSourceText(inspectedRecord.seedSource) }})
+                                </span>
+                                <span v-else-if="inspectedRecord.seedSource === 'unknown'" class="muted-text">(unverified)</span>
                             </span>
                         </div>
                         <div class="detail-row" v-if="inspectedRecord.translatedFromLanguage">

@@ -52,14 +52,6 @@ pub struct CredentialSpec {
     pub env_vars: &'static [(&'static str, &'static str)],
 }
 
-pub const CIVITAI_SPEC: CredentialSpec = CredentialSpec {
-    service: "perchance-t2i-desktop.civitai",
-    user: "api_key",
-    fallback_filename: "civitai_credentials.json",
-    json_field: "civitai_api_key",
-    env_vars: &[("CIVITAI_API_TOKEN", "env_civitai_api_token")],
-};
-
 fn fallback_token_file(app: &AppHandle, spec: &CredentialSpec) -> Result<PathBuf, String> {
     let dir = app
         .path()

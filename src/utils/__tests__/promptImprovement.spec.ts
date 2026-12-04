@@ -157,7 +157,7 @@ describe('image target resolution', () => {
         });
     });
 
-    it('resolves the local Colab Diffusers bridge as an exact profile', () => {
+    it('resolves the JANKU manual notebook model as an exact profile', () => {
         const target = colabTarget();
         expect(target).toMatchObject({
             provider: 'proxy',
@@ -167,6 +167,25 @@ describe('image target resolution', () => {
             isVerified: true,
             isGeneric: false,
         });
+    });
+
+    it('labels a custom endpoint on the local notebook port neutrally instead of as the JANKU bridge', () => {
+        const target = resolveImageTarget(
+            snapshot({
+                generatorModel: 'my-local-rest',
+                customModels: [{ id: 'my-local-rest', url: 'http://127.0.0.1:2504/api/generate' }],
+            }),
+        );
+        expect(target).toMatchObject({
+            provider: 'proxy',
+            modelId: '',
+            safeLabel: 'Local custom endpoint',
+            kind: 'generic',
+            isVerified: false,
+            isGeneric: true,
+        });
+        expect(resolvePromptProfile(target).id).toBe(PROFILE_KEYS.generic);
+        expect(JSON.stringify(target)).not.toContain('JANKU');
     });
 
     it('does not mistake a lookalike URL that merely contains the bridge host for the Colab bridge', () => {
@@ -315,7 +334,7 @@ describe('image target resolution', () => {
 
     it('builds the safe target context from the label only', () => {
         expect(buildSafeTargetContext(colabTarget())).toBe(
-            'provider: proxy; model: Local Colab Diffusers bridge (JANKU v5 + Pepper0)',
+            'provider: proxy; model: Colab JANKU v5 + Pepper0 notebook (manual, unverified)',
         );
     });
 
@@ -382,13 +401,28 @@ describe('prompt profiles', () => {
             expect(typeof profile.version).toBe('number');
             expect(profile.version).toBeGreaterThanOrEqual(1);
             expect(profile.source.length).toBeGreaterThan(0);
-            expect(profile.capturedAt).toBe('2026-12-03');
+            expect(profile.capturedAt).toMatch(/^\d{4}-\d{2}-\d{2}$/);
             expect(profile.evidence.length).toBeGreaterThan(0);
             for (const citation of profile.evidence) {
                 expect(citation).toMatch(/^(src|src-tauri|colabimageapi|docs)\//);
             }
         }
         expect(genericPromptProfile().evidence[0]).toContain('docs/');
+
+        // The retired bridge adapter files are cited as historical evidence only.
+        const mossColabProfile = resolvePromptProfile(
+            resolveImageTarget(
+                snapshot({
+                    generatorModel: 'colab-moss-image',
+                    customModels: [{ id: 'colab-moss-image', url: '' }],
+                })
+            )
+        );
+        const jankuEvidence = resolvePromptProfile(colabTarget()).evidence.join(' ');
+        expect(jankuEvidence).toContain('retired');
+        expect(jankuEvidence).toContain('no longer exists');
+        expect(jankuEvidence).not.toContain('is used by');
+        expect(mossColabProfile.evidence.join(' ')).toContain('MOSS notebook revision 7041db27');
     });
 
     it('keeps per-profile versions independent of the registry schema version', () => {
@@ -696,7 +730,7 @@ describe('improvement state machine', () => {
         expect(isStale({ requestId: 5 }, frozen, { ...frozen, modelId: 'other' })).toBe(true);
         expect(isStale({ requestId: 5 }, frozen, { ...frozen, profileKey: PROFILE_KEYS.freeLlmImage })).toBe(true);
         expect(isStale({ requestId: 5 }, frozen, { ...frozen, profileKind: 'generic' })).toBe(true);
-        expect(isStale({ requestId: 5 }, frozen, { ...frozen, profileVersion: 2 })).toBe(true);
+        expect(isStale({ requestId: 5 }, frozen, { ...frozen, profileVersion: frozen.profileVersion + 1 })).toBe(true);
         expect(isStale({ requestId: 5 }, frozen, { ...frozen, registryVersion: PROMPT_PROFILES_VERSION + 1 })).toBe(true);
         expect(currentContext('draft', target, profile).registryVersion).toBe(PROMPT_PROFILES_VERSION);
     });

@@ -7,16 +7,8 @@ import { localStoragePlugin } from '../persistencePlugin';
 import { models as builtInModels } from '../../constants/models';
 import { usePollinationsStore } from '../../stores/pollinationsStore';
 import { useMossStore, mapGenericGradioArgs } from '../../stores/mossStore';
-import {
-    useModelsStore,
-    isColabLocalUrl,
-    getColabOrigin,
-    getColabScriptForUrl,
-    getColabPortForUrl,
-    COLAB_PEPPER0_MODEL_ID,
-} from '../../stores/modelsStore';
+import { useModelsStore, COLAB_MOSS_MODEL_ID } from '../../stores/modelsStore';
 import { useGeneratorStore } from '../../stores/generatorStore';
-import { buildMetadataEntriesFromSnapshot, entriesToInspectedRecord } from '../pngMetadata';
 import * as api from '../textToImageApi';
 import * as imageCache from '../imageCache';
 import ImagePreview from '../../components/ImagePreview.vue';
@@ -36,7 +28,7 @@ vi.mock('primevue/usetoast', () => ({
     useToast: () => ({ add: vi.fn() }),
 }));
 
-describe('Options A, B, C & built-in/custom error diagnostics', () => {
+describe('Options A, B, C and custom endpoint diagnostics', () => {
     beforeEach(() => {
         const pinia = createPinia();
         pinia.use(localStoragePlugin);
@@ -59,22 +51,33 @@ describe('Options A, B, C & built-in/custom error diagnostics', () => {
         expect(zimage?.sfwOnly).toBeFalsy();
     });
 
-    it('shows concrete errorMessage and Colab hint in ImagePreview on failed images', () => {
+    it('shows the concrete error and a neutral custom endpoint hint in ImagePreview', () => {
         const genStore = useGeneratorStore();
-        const modelsStore = useModelsStore();
+        useModelsStore().addCustomModel({
+            id: 'custom-local-rest',
+            name: 'Local Custom Endpoint',
+            url: 'http://127.0.0.1:2504',
+            method: 'POST',
+            headers: '',
+            payload: '',
+            responseType: 'json',
+            imageField: '',
+            errorField: '',
+            enabled: true,
+        });
         const group = genStore.findOrCreateGroup({
             provider: 'proxy',
             prompt: 'test portrait',
             negative: '',
             artStyle: 'No Style',
-            model: COLAB_PEPPER0_MODEL_ID,
+            model: 'custom-local-rest',
             guidanceScale: 7,
             width: 1024,
             height: 1024,
             language: 'en',
         });
         const img = {
-            id: 'failed-colab-1',
+            id: 'failed-custom-endpoint-1',
             seed: 42,
             path: '',
             createdAt: new Date(),
@@ -85,7 +88,6 @@ describe('Options A, B, C & built-in/custom error diagnostics', () => {
         genStore.addImageToGroup(group.id, img);
         genStore.selectedGroup = group;
         genStore.selectedImage = img;
-        expect(modelsStore.getCustomModelById(COLAB_PEPPER0_MODEL_ID)?.url).toContain(':2504');
 
         const wrapper = mount(ImagePreview, {
             global: {
@@ -95,7 +97,10 @@ describe('Options A, B, C & built-in/custom error diagnostics', () => {
         });
 
         expect(wrapper.text()).toContain('tcp connect error 127.0.0.1:2504');
-        expect(wrapper.text()).toContain('ColabImageAPI');
+        expect(wrapper.text()).toContain('configured custom endpoint did not respond');
+        expect(wrapper.text()).toContain('Endpoints and Colab Notebooks');
+        expect(wrapper.text()).not.toContain('ColabImageAPI');
+        expect(wrapper.text()).not.toContain('Start it in Manage');
     });
 
     it('isolates Pollinations key from localStorage and forwards safe=false & flux.2-klein-4b', async () => {
@@ -181,23 +186,7 @@ describe('Options A, B, C & built-in/custom error diagnostics', () => {
         expect(mossStore.endpointHost).toBe('ravi-flux-test.hf.space');
     });
 
-    it('executes CustomModel batches sequentially and parses Pepper0 Colab local script on :2504', async () => {
-        expect(isColabLocalUrl('http://127.0.0.1:2504/api/generate')).toBe(true);
-        expect(isColabLocalUrl('http://localhost:2504/api/generate')).toBe(true);
-        expect(isColabLocalUrl('http://127.0.0.1:2505/api/generate')).toBe(false);
-        expect(getColabOrigin('http://127.0.0.1:2504/api/generate')).toBe('http://127.0.0.1:2504');
-        expect(getColabScriptForUrl('http://127.0.0.1:2504/api/generate')).toBe('run_pepper0_colab_api.bat');
-        expect(getColabPortForUrl('http://127.0.0.1:2504/api/generate')).toBe(2504);
-        expect(getColabScriptForUrl('http://127.0.0.1:2505/api/generate')).toBeNull();
-        expect(getColabScriptForUrl('http://127.0.0.1:2506/api/generate')).toBeNull();
-
-        const modelsStore = useModelsStore();
-        invokeMock.mockResolvedValueOnce({ ok: true, status: 200, bodyText: '{"status":"ok"}' });
-        const health = await modelsStore.checkColabHealth('http://127.0.0.1:2504/api/generate');
-        expect(health.ok).toBe(true);
-        expect(modelsStore.colabHealth['http://127.0.0.1:2504']).toBe('online');
-
-        // Verify sequential execution for CustomModel count = 2 (no concurrent overlap)
+    it('executes custom endpoint batches sequentially', async () => {
         let activeCalls = 0;
         let maxConcurrent = 0;
         vi.spyOn(api, 'generateImage').mockImplementation(async () => {
@@ -210,122 +199,55 @@ describe('Options A, B, C & built-in/custom error diagnostics', () => {
         vi.spyOn(imageCache, 'saveToCache').mockResolvedValue();
         vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock-seq');
 
+        const modelsStore = useModelsStore();
+        const custom = modelsStore.addCustomModel({
+            name: 'Sequential REST endpoint',
+            url: 'http://127.0.0.1:8188/generate',
+            method: 'POST',
+            headers: '',
+            payload: '{"prompt":"{prompt}"}',
+            responseType: 'json',
+            imageField: 'b64_json',
+            errorField: 'detail',
+            enabled: true,
+        });
+
         const genStore = useGeneratorStore();
         genStore.config.provider = 'proxy';
-        genStore.config.model = COLAB_PEPPER0_MODEL_ID;
+        genStore.config.model = custom.id;
         genStore.config.prompt = 'hi';
+        genStore.config.artStyle = 'No Style';
         genStore.config.count = 2;
         await genStore.generate();
 
         expect(maxConcurrent).toBe(1);
+        expect(genStore.selectedGroup?.images).toHaveLength(2);
     });
 
-    it('substitutes {steps}, {lora_strength}, and {auto_trigger} as unquoted JSON literals and records them in snapshot and PNG metadata', async () => {
-        let capturedBody = '';
-        invokeMock.mockImplementation(async (cmd: string, args: any) => {
-            if (cmd === 'custom_http_request') {
-                capturedBody = args.request.body;
-                return {
-                    status: 200,
-                    statusText: 'OK',
-                    ok: true,
-                    contentType: 'application/json',
-                    bodyBase64: '',
-                    bodyText: JSON.stringify({
-                        b64_json: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
-                    }),
-                };
-            }
-            return null;
-        });
-
-        vi.spyOn(imageCache, 'saveToCache').mockResolvedValue();
-        vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock-pepper0-params');
-
+    it('never performs an HTTP call for a notebook model on generate', async () => {
+        invokeMock.mockResolvedValue({ configured: false, source: 'none', keyringAvailable: true });
         const genStore = useGeneratorStore();
         genStore.config.provider = 'proxy';
-        genStore.config.model = COLAB_PEPPER0_MODEL_ID;
-        genStore.config.prompt = 'anime knight';
-        genStore.config.negative = 'blurry';
-        genStore.config.artStyle = 'No Style';
-        genStore.config.guidanceScale = 5.5;
-        genStore.config.width = 832;
-        genStore.config.height = 1216;
-        genStore.config.steps = 28;
-        genStore.config.loraStrength = 0.85;
-        genStore.config.autoTrigger = false;
-        genStore.config.seed = 42;
-        genStore.config.useSeed = true;
+        genStore.config.model = COLAB_MOSS_MODEL_ID;
+        genStore.config.prompt = 'manual notebook prompt';
         genStore.config.count = 1;
+        invokeMock.mockClear();
 
-        await genStore.generate();
+        const result = await genStore.generate();
 
-        const parsed = JSON.parse(capturedBody);
-        expect(parsed).toEqual({
-            positive_prompt: 'anime knight',
-            negative_prompt: 'blurry',
-            width: 832,
-            height: 1216,
-            steps: 28,
-            cfg: 5.5,
-            seed: 42,
-            lora_strength: 0.85,
-            auto_trigger: false,
-            response_format: 'b64_json',
-        });
-
-        const img = genStore.selectedImage;
-        expect(img?.status).toBe('completed');
-        expect(img?.snapshot?.requested.steps).toBe(28);
-        expect(img?.snapshot?.resolved.effectiveSteps).toBe(28);
-        expect(img?.snapshot?.requested.loraStrength).toBe(0.85);
-        expect(img?.snapshot?.requested.autoTrigger).toBe(false);
-
-        const metaEntries = buildMetadataEntriesFromSnapshot(img?.snapshot, img ?? null);
-        const inspected = entriesToInspectedRecord(metaEntries);
-        expect(inspected?.steps).toBe(28);
-        expect(inspected?.loraStrength).toBe(0.85);
-        expect(inspected?.autoTrigger).toBe(false);
+        expect(result).toEqual({ handoffPrepared: true });
+        expect(genStore.promptGroups).toHaveLength(0);
+        expect(genStore.lastColabHandoff?.modelId).toBe(COLAB_MOSS_MODEL_ID);
+        expect(invokeMock).not.toHaveBeenCalledWith('custom_http_request', expect.anything());
     });
 
-    it('performs lazy-to-eager weight preload fallback once when :2504 fails with a bootstrap error', async () => {
-        const modelsStore = useModelsStore();
-        const preloadSpy = vi.spyOn(modelsStore, 'preloadColabWeights').mockResolvedValue({
-            ok: true,
-            detail: 'preloaded',
-        });
-
-        let attempt = 0;
-        vi.spyOn(api, 'generateImage').mockImplementation(async () => {
-            attempt += 1;
-            if (attempt === 1) {
-                throw Object.assign(new Error('503: Pipeline weights not loaded; run bootstrap'), { httpStatus: 503 });
-            }
-            return new Blob(['ok'], { type: 'image/png' });
-        });
-        vi.spyOn(imageCache, 'saveToCache').mockResolvedValue();
-        vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock-fallback-ok');
-
-        const genStore = useGeneratorStore();
-        genStore.config.provider = 'proxy';
-        genStore.config.model = COLAB_PEPPER0_MODEL_ID;
-        genStore.config.prompt = 'lazy fallback test';
-        genStore.config.artStyle = 'No Style';
-        genStore.config.count = 1;
-
-        await genStore.generate();
-
-        expect(preloadSpy).toHaveBeenCalledTimes(1);
-        expect(attempt).toBe(2);
-        expect(genStore.selectedImage?.status).toBe('completed');
-    });
-
-    it('migrates legacy Colab model selection in loadHistoryImages() while preserving prompts and history', async () => {
+    it('migrates legacy Colab model selection to MOSS while preserving prompts and history', async () => {
         const genStore = useGeneratorStore();
         genStore.config.provider = 'proxy';
         genStore.config.model = 'colab-qwen-image-2-1';
         genStore.config.prompt = 'keep my draft prompt';
         genStore.config.negative = 'keep my negative';
+        genStore.config.language = 'en';
         delete (genStore.config as any).steps;
         delete (genStore.config as any).loraStrength;
         delete (genStore.config as any).autoTrigger;
@@ -359,7 +281,7 @@ describe('Options A, B, C & built-in/custom error diagnostics', () => {
 
         await genStore.loadHistoryImages();
 
-        expect(genStore.config.model).toBe(COLAB_PEPPER0_MODEL_ID);
+        expect(genStore.config.model).toBe(COLAB_MOSS_MODEL_ID);
         expect(genStore.config.prompt).toBe('keep my draft prompt');
         expect(genStore.config.negative).toBe('keep my negative');
         expect(genStore.config.steps).toBe(30);

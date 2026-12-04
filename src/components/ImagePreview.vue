@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue';
 import { useGeneratorStore } from '../stores/generatorStore';
+import { useModelsStore } from '../stores/modelsStore';
 import ProgressSpinner from 'primevue/progressspinner';
 import Button from 'primevue/button';
 import UpscaleDialog from './UpscaleDialog.vue';
@@ -9,6 +10,7 @@ import { saveImageWithDialog, isTauri } from '../utils/saveImage';
 import { buildMetadataEntriesFromSnapshot } from '../utils/pngMetadata';
 
 const store = useGeneratorStore();
+const modelsStore = useModelsStore();
 
 const emit = defineEmits<{
     (e: 'open-browse'): void;
@@ -181,6 +183,16 @@ const currentMetadataEntries = computed(() =>
     buildMetadataEntriesFromSnapshot(store.selectedImage?.snapshot, store.selectedImage)
 );
 
+const showCustomEndpointFailureHint = computed(() => {
+    const modelId = store.selectedGroup?.config?.model;
+    const errorMessage = store.selectedImage?.errorMessage || '';
+    return Boolean(
+        modelId &&
+        modelsStore.getCustomModelById(modelId) &&
+        /(?:connect|connection|network|timed out|timeout)/i.test(errorMessage)
+    );
+});
+
 const handleDownload = async () => {
     if (!store.selectedImage) return;
     try {
@@ -215,10 +227,9 @@ const handleDownload = async () => {
                     @wheel.stop>
                     {{ store.selectedImage.errorMessage }}
                 </div>
-                <div v-if="store.selectedImage.errorMessage && /(?:127\.0\.0\.1|localhost):2504\b/.test(store.selectedImage.errorMessage)"
-                    class="failed-hint">
-                    This Colab model requires the local ColabImageAPI server on port 2504. Start it in Manage
-                    Providers or switch to another provider.
+                <div v-if="showCustomEndpointFailureHint" class="failed-hint">
+                    The configured custom endpoint did not respond. Check its URL in Endpoints and Colab Notebooks,
+                    or choose another provider.
                 </div>
             </div>
 

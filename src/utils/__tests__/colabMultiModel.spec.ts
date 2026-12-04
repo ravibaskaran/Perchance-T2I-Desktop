@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { createApp } from 'vue';
 import { createPinia, setActivePinia } from 'pinia';
 import { mount, flushPromises } from '@vue/test-utils';
@@ -8,10 +8,12 @@ import App from '../../App.vue';
 import { useThemeStore } from '../../stores/themeStore';
 import { localStoragePlugin } from '../persistencePlugin';
 import {
+    COLAB_JANKU_NOTEBOOK_URL,
     COLAB_MOSS_MODEL_ID,
+    COLAB_MOSS_NOTEBOOK_URL,
+    COLAB_NOTEBOOK_DEFAULT_MODEL_ID,
     COLAB_PEPPER0_MODEL_ID,
     COLAB_REGISTRY_VERSION,
-    buildColabNotebookHandoff,
     normalizeMossLoraFilename,
     validateColabDescriptor,
 } from '../colabRegistry';
@@ -24,10 +26,10 @@ import { buildMetadataEntriesFromSnapshot, entriesToInspectedRecord } from '../p
 import { MOSS_CANONICAL_MODEL } from '../mossLogic';
 import * as imageCache from '../imageCache';
 import ControlPanel from '../../components/ControlPanel.vue';
-import ModelManager from '../../components/ModelManager.vue';
 
 const invokeMock = vi.fn();
 const listenMock = vi.fn(async () => () => {});
+const toastAdd = vi.hoisted(() => vi.fn());
 
 vi.mock('@tauri-apps/api/core', () => ({
     invoke: (cmd: string, args?: unknown) => invokeMock(cmd, args),
@@ -38,7 +40,7 @@ vi.mock('@tauri-apps/api/event', () => ({
 }));
 
 vi.mock('primevue/usetoast', () => ({
-    useToast: () => ({ add: vi.fn() }),
+    useToast: () => ({ add: toastAdd }),
 }));
 
 vi.mock('primevue/useconfirm', () => ({
@@ -70,7 +72,40 @@ function setupDomEnv() {
     }
 }
 
-describe('Colab multi-model registry, MOSS adapter controls, and Free-Tier handoff', () => {
+function setViewport(width: number, height: number) {
+    Object.defineProperty(window, 'innerWidth', { value: width, configurable: true, writable: true });
+    Object.defineProperty(window, 'innerHeight', { value: height, configurable: true, writable: true });
+    window.dispatchEvent(new Event('resize'));
+}
+
+async function mountControlPanel(modelId: string) {
+    const genStore = useGeneratorStore();
+    genStore.config.provider = 'proxy';
+    genStore.config.model = modelId;
+    const wrapper = mount(ControlPanel, {
+        global: {
+            plugins: [PrimeVue],
+            directives: { tooltip: Tooltip },
+            stubs: { teleport: true },
+        },
+    });
+    await flushPromises();
+    return wrapper;
+}
+
+async function prepare(wrapper: ReturnType<typeof mount>) {
+    await wrapper.get('[data-testid="colab-handoff-btn"]').trigger('click');
+    await flushPromises();
+    // A Vietnamese draft also awaits the dynamically imported translation module.
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    await flushPromises();
+}
+
+function fieldValue(wrapper: ReturnType<typeof mount>, key: string): string {
+    return wrapper.get(`[data-testid="colab-field-${key}"] .field-value`).attributes('title') ?? '';
+}
+
+describe('manual Colab notebook workflow', () => {
     beforeEach(() => {
         const pinia = createPinia();
         pinia.use(localStoragePlugin);
@@ -78,8 +113,10 @@ describe('Colab multi-model registry, MOSS adapter controls, and Free-Tier hando
         setActivePinia(pinia);
         localStorage.clear();
         vi.restoreAllMocks();
+        vi.unstubAllGlobals();
         invokeMock.mockReset();
         listenMock.mockClear();
+        toastAdd.mockReset();
         setupDomEnv();
         invokeMock.mockResolvedValue({ configured: false, source: 'none', keyringAvailable: true });
         if (!URL.createObjectURL) {
@@ -87,7 +124,20 @@ describe('Colab multi-model registry, MOSS adapter controls, and Free-Tier hando
         }
     });
 
-    it('validates registry descriptors and rejects unsupported adapters, versions, and unsafe L2 LoRAs', () => {
+    afterEach(() => {
+        delete (window as any).__TAURI_INTERNALS__;
+    });
+
+    it('keeps the built-in model as the fresh app default and MOSS as the notebook default', () => {
+        const generator = useGeneratorStore();
+        const models = useModelsStore();
+
+        expect(generator.config.model).toBe('zimage');
+        expect(models.colabActiveModelId).toBe(COLAB_NOTEBOOK_DEFAULT_MODEL_ID);
+        expect(COLAB_NOTEBOOK_DEFAULT_MODEL_ID).toBe(COLAB_MOSS_MODEL_ID);
+    });
+
+    it('validates notebook descriptors and rejects unsupported adapters, versions, and unsafe L2 LoRAs', () => {
         expect(COLAB_REGISTRY_VERSION).toBe(1);
         const valid = validateColabDescriptor({
             schemaVersion: 1,
@@ -121,14 +171,12 @@ describe('Colab multi-model registry, MOSS adapter controls, and Free-Tier hando
         genStore.config.artStyle = 'Watercolor';
         scratchpad.positiveText = 'soft natural light';
 
-        // Customize JANKU settings
         genStore.selectProxyModel(COLAB_PEPPER0_MODEL_ID);
         genStore.config.guidanceScale = 6.5;
         genStore.config.steps = 38;
         genStore.config.loraStrength = 0.85;
         genStore.saveColabModelSettings(COLAB_PEPPER0_MODEL_ID);
 
-        // Switch to MOSS Colab -> gets MOSS defaults while keeping prompt/scratchpad intact
         genStore.selectProxyModel(COLAB_MOSS_MODEL_ID);
         expect(genStore.config.prompt).toBe('a quiet courtyard in rain');
         expect(genStore.config.negative).toBe('watermark');
@@ -140,215 +188,269 @@ describe('Colab multi-model registry, MOSS adapter controls, and Free-Tier hando
         expect(genStore.config.scheduler).toBe('simple');
         expect(genStore.config.enableSlg).toBe(true);
 
-        // Customize MOSS settings
         genStore.config.mossVariant = 'base';
         genStore.config.guidanceScale = 4.0;
         genStore.config.samplerName = 'dpmpp_2m';
         genStore.saveColabModelSettings(COLAB_MOSS_MODEL_ID);
 
-        // Switch back to JANKU -> restores custom JANKU tuning without touching prompt
         genStore.selectProxyModel(COLAB_PEPPER0_MODEL_ID);
         expect(genStore.config.guidanceScale).toBe(6.5);
         expect(genStore.config.steps).toBe(38);
         expect(genStore.config.loraStrength).toBe(0.85);
         expect(genStore.config.prompt).toBe('a quiet courtyard in rain');
 
-        // Back to MOSS -> restores custom MOSS tuning
         genStore.selectProxyModel(COLAB_MOSS_MODEL_ID);
         expect(genStore.config.mossVariant).toBe('base');
         expect(genStore.config.guidanceScale).toBe(4.0);
         expect(genStore.config.samplerName).toBe('dpmpp_2m');
     });
 
-    it('renders dynamic MOSS controls, Ref Img sample capability, L2 validation, and Free-Tier handoff in Create', async () => {
-        const modelsStore = useModelsStore();
-        await modelsStore.initColabEnvironment();
+    it('renders the MOSS text-to-image notebook fields with the exact contract keys and the L2 LoRA guard', async () => {
         const genStore = useGeneratorStore();
-        genStore.config.model = COLAB_MOSS_MODEL_ID;
         genStore.config.prompt = 'ceramic mug on wooden desk';
+        genStore.config.negative = 'blurry';
+        genStore.config.artStyle = 'No Style';
+        const cp = await mountControlPanel(COLAB_MOSS_MODEL_ID);
 
         expect(getModelSampleImageCapability(genStore.config).maxReferenceImages).toBe(1);
+        expect(cp.find('[data-testid="colab-notebook-panel"]').exists()).toBe(true);
+        expect(cp.get('[data-testid="colab-notebook-panel"]').text()).toContain('Colab notebook');
+        expect(cp.text()).toContain('Colab MOSS-Image');
+        expect(cp.get('[data-testid="colab-manual-badge"]').text()).toContain('Manual');
+        expect(cp.get('[data-testid="colab-notebook-steps"]').findAll('li')).toHaveLength(6);
+        expect(cp.get('[data-testid="colab-open-notebook"]').attributes('href')).toBe(COLAB_MOSS_NOTEBOOK_URL);
 
-        const cp = mount(ControlPanel, {
-            global: {
-                plugins: [PrimeVue],
-                directives: { tooltip: Tooltip },
-                stubs: { teleport: true },
-            },
-        });
-        await flushPromises();
-
-        // Civitai hint is JANKU-only
+        // The retired bridge controls never render for a notebook model.
+        expect(cp.find('[data-testid="colab-status-bar"]').exists()).toBe(false);
         expect(cp.find('[data-testid="pepper0-civitai-hint"]').exists()).toBe(false);
-        expect(cp.find('[data-testid="sample-folder-control"]').exists()).toBe(true);
-        expect(cp.find('[data-testid="moss-colab-variant"]').exists()).toBe(true);
-        expect(cp.find('[data-testid="moss-colab-sampler"]').exists()).toBe(true);
-        expect(cp.find('[data-testid="moss-colab-scheduler"]').exists()).toBe(true);
-        expect(cp.find('[data-testid="moss-colab-slg"]').exists()).toBe(true);
-        expect(cp.find('[data-testid="moss-colab-lora-input"]').exists()).toBe(true);
+        expect(cp.find('[data-testid="colab-import-btn"]').exists()).toBe(true);
 
-        // Invalid L2 LoRA rejects URLs immediately
+        await prepare(cp);
+        expect(genStore.lastColabHandoff?.modelId).toBe(COLAB_MOSS_MODEL_ID);
+        expect(genStore.lastColabHandoff?.workflow).toBe('moss_t2i');
+        expect(genStore.lastColabHandoff?.verified).toBe(true);
+
+        const expectedKeys = [
+            'MODEL_CHOICE',
+            'PROMPT',
+            'NEGATIVE_PROMPT',
+            'WIDTH',
+            'HEIGHT',
+            'LORA_FILENAME',
+            'LORA_STRENGTH',
+            'STEPS',
+            'CFG',
+            'SAMPLER_NAME',
+            'SCHEDULER',
+            'SEED',
+            'ENABLE_SLG',
+            'AUTO_DOWNLOAD',
+        ];
+        for (const key of expectedKeys) {
+            expect(cp.find(`[data-testid="colab-field-${key}"]`).exists(), key).toBe(true);
+        }
+        expect(cp.find('[data-testid="colab-parameters-block"]').exists()).toBe(false);
+        expect(fieldValue(cp, 'MODEL_CHOICE')).toBe('SFT (instruction-tuned)');
+        expect(fieldValue(cp, 'AUTO_DOWNLOAD')).toBe('True');
+        expect(fieldValue(cp, 'PROMPT')).toBe('ceramic mug on wooden desk');
+
         const loraInput = cp.get('[data-testid="moss-colab-lora-input"]');
         await loraInput.setValue('https://bad.invalid/evil.ckpt');
         await flushPromises();
         expect(cp.get('[data-testid="moss-colab-lora-error"]').text()).toContain('.safetensors');
+    });
 
-        // Prepare Free-Tier handoff bundle cleanly
-        await cp.get('[data-testid="colab-handoff-btn"]').trigger('click');
+    it('renders the MOSS edit notebook fields without size, sampler, scheduler or SLG', async () => {
+        const genStore = useGeneratorStore();
+        genStore.config.prompt = 'change the cup to cobalt blue';
+        genStore.config.artStyle = 'No Style';
+        genStore.sampleFolderFiles = [
+            { path: 'C:\\samples\\desk.png', fileName: 'desk.png', mimeType: 'image/png', sizeBytes: 10 },
+        ];
+        const cp = await mountControlPanel(COLAB_MOSS_MODEL_ID);
+
+        await prepare(cp);
+        const bundle = genStore.lastColabHandoff;
+        expect(bundle?.workflow).toBe('moss_edit');
+        expect(bundle?.notes.join(' ')).toContain('desk.png');
+        expect(bundle?.fields.map((field) => field.key)).toEqual([
+            'UPLOAD_SOURCE_IMAGE',
+            'MODEL_CHOICE',
+            'EDIT_INSTRUCTION',
+            'NEGATIVE_PROMPT',
+            'LORA_FILENAME',
+            'LORA_STRENGTH',
+            'STEPS',
+            'CFG',
+            'SEED',
+            'AUTO_DOWNLOAD',
+        ]);
+        for (const key of ['WIDTH', 'HEIGHT', 'SAMPLER_NAME', 'SCHEDULER', 'ENABLE_SLG']) {
+            expect(cp.find(`[data-testid="colab-field-${key}"]`).exists(), key).toBe(false);
+        }
+        expect(fieldValue(cp, 'UPLOAD_SOURCE_IMAGE')).toBe('True');
+        expect(fieldValue(cp, 'EDIT_INSTRUCTION')).toBe('change the cup to cobalt blue');
+    });
+
+    it('marks JANKU as unverified with its note and a full parameter block', async () => {
+        const genStore = useGeneratorStore();
+        genStore.config.prompt = 'a paper lantern';
+        const cp = await mountControlPanel(COLAB_PEPPER0_MODEL_ID);
+
+        expect(cp.get('[data-testid="colab-unverified-badge"]').text()).toContain('Unverified');
+        expect(cp.get('[data-testid="colab-open-notebook"]').attributes('href')).toBe(COLAB_JANKU_NOTEBOOK_URL);
+
+        await prepare(cp);
+        expect(genStore.lastColabHandoff?.verified).toBe(false);
+        expect(cp.get('[data-testid="colab-handoff-notes"]').text()).toContain(
+            'These field names have not been checked against the JANKU notebook.'
+        );
+        expect(cp.find('[data-testid="colab-field-positive_prompt"]').exists()).toBe(true);
+        expect(cp.find('[data-testid="colab-field-MODEL_CHOICE"]').exists()).toBe(false);
+
+        const block = cp.get('[data-testid="colab-parameters-block"]');
+        expect(block.text()).toContain('positive_prompt');
+        expect(block.text()).toContain('seed = 0');
+        expect(block.find('[data-testid="colab-copy-block"]').exists()).toBe(true);
+    });
+
+    it('sends SEED 0 as random with its warning and keeps a positive fixed seed unchanged', async () => {
+        const genStore = useGeneratorStore();
+        genStore.config.useSeed = true;
+        genStore.config.seed = 0;
+        const cp = await mountControlPanel(COLAB_MOSS_MODEL_ID);
+
+        await prepare(cp);
+        expect(fieldValue(cp, 'SEED')).toBe('0');
+        expect(genStore.lastColabHandoff?.seedMode).toBe('random');
+        expect(cp.get('[data-testid="colab-handoff-warnings"]').text()).toContain('0 means random');
+        expect(cp.get('[data-testid="colab-field-SEED"]').text()).toContain('cannot know the effective seed');
+
+        genStore.config.seed = 1234;
+        await prepare(cp);
+        expect(fieldValue(cp, 'SEED')).toBe('1234');
+        expect(genStore.lastColabHandoff?.seedMode).toBe('fixed');
+        expect(cp.find('[data-testid="colab-handoff-warnings"]').exists()).toBe(false);
+    });
+
+    it('warns about out-of-range steps without silently changing the value', async () => {
+        const genStore = useGeneratorStore();
+        genStore.config.steps = 75;
+        const cp = await mountControlPanel(COLAB_MOSS_MODEL_ID);
+
+        await prepare(cp);
+        expect(fieldValue(cp, 'STEPS')).toBe('75');
+        expect(cp.get('[data-testid="colab-handoff-warnings"]').text()).toContain('10 to 50');
+        expect(cp.get('[data-testid="colab-field-STEPS"]').text()).toContain('10 to 50');
+        expect(genStore.lastColabHandoff?.fields.find((field) => field.key === 'STEPS')?.value).toBe('75');
+    });
+
+    it('keeps multiline prompts with newlines and offers a single-line copy value', async () => {
+        const genStore = useGeneratorStore();
+        genStore.config.prompt = 'line one\nline two';
+        genStore.config.artStyle = 'No Style';
+        const writeText = vi.fn().mockResolvedValue(undefined);
+        Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+        const cp = await mountControlPanel(COLAB_MOSS_MODEL_ID);
+
+        await prepare(cp);
+        expect(fieldValue(cp, 'PROMPT')).toBe('line one\nline two');
+        const singleLine = cp.get('[data-testid="colab-copy-single-PROMPT"]');
+        await singleLine.trigger('click');
         await flushPromises();
-        expect(genStore.lastColabHandoff?.modelId).toBe(COLAB_MOSS_MODEL_ID);
-        expect(cp.get('[data-testid="colab-handoff-preview"]').text()).toContain('MODEL_CHOICE = "SFT (instruction-tuned)"');
+        expect(writeText).toHaveBeenCalledWith('line one, line two');
+    });
 
-        // Clicking Generate in Free-Tier mode routes to Notebook Handoff without headless :2504 HTTP requests
+    it('passes a Unicode prompt through unchanged', async () => {
+        const genStore = useGeneratorStore();
+        const prompt = 'Привет, 世界, Tiếng Việt, Emoji 🎨';
+        genStore.config.prompt = prompt;
+        genStore.config.artStyle = 'No Style';
+        const cp = await mountControlPanel(COLAB_MOSS_MODEL_ID);
+
+        await prepare(cp);
+        expect(fieldValue(cp, 'PROMPT')).toBe(prompt);
+        expect(genStore.lastColabHandoff?.fields.find((field) => field.key === 'PROMPT')?.value).toBe(prompt);
+    });
+
+    it('preserves the draft, translation, scratchpad, style and per-model settings when preparing a handoff', async () => {
+        const fetchMock = vi.fn(async () => ({
+            ok: true,
+            json: async () => [[['translated text']]],
+        }));
+        vi.stubGlobal('fetch', fetchMock);
+        const genStore = useGeneratorStore();
+        const scratchpad = useScratchpadStore();
+        genStore.config.provider = 'proxy';
+        genStore.config.model = COLAB_PEPPER0_MODEL_ID;
+        genStore.config.prompt = 'đèn lồng';
+        genStore.config.negative = 'mờ';
+        genStore.config.language = 'vi';
+        genStore.config.artStyle = 'Watercolor';
+        genStore.config.guidanceScale = 6.5;
+        genStore.config.steps = 38;
+        scratchpad.positiveText = 'soft light';
+        genStore.saveColabModelSettings(COLAB_PEPPER0_MODEL_ID);
+
+        const cp = await mountControlPanel(COLAB_PEPPER0_MODEL_ID);
+        const prepareSpy = vi.spyOn(genStore, 'prepareColabHandoff');
+        await prepare(cp);
+        expect(prepareSpy).toHaveBeenCalled();
+        const actionResult = prepareSpy.mock.results[0]?.value as Promise<unknown> | undefined;
+        await expect(actionResult).resolves.toBeTruthy();
+
+        const bundle = genStore.lastColabHandoff;
+        expect(bundle).not.toBeNull();
+        expect(bundle?.fields.find((field) => field.key === 'positive_prompt')?.value).toContain('translated text');
+        expect(bundle?.fields.find((field) => field.key === 'negative_prompt')?.value).toContain('translated text');
+        expect(fetchMock).toHaveBeenCalled();
+        expect(genStore.config.prompt).toBe('đèn lồng');
+        expect(genStore.config.negative).toBe('mờ');
+        expect(genStore.config.language).toBe('vi');
+        expect(genStore.config.artStyle).toBe('Watercolor');
+        expect(genStore.config.guidanceScale).toBe(6.5);
+        expect(genStore.config.steps).toBe(38);
+        expect(genStore.colabModelSettings[COLAB_PEPPER0_MODEL_ID].guidanceScale).toBe(6.5);
+        expect(scratchpad.positiveText).toBe('soft light');
+        vi.unstubAllGlobals();
+    });
+
+    it('prepares the handoff on Generate without a prompt group, HTTP call or error toast', async () => {
+        vi.spyOn(imageCache, 'saveToCache').mockResolvedValue();
+        const originalScroll = (Element.prototype as unknown as { scrollIntoView?: unknown }).scrollIntoView;
+        const scrollSpy = vi.fn();
+        (Element.prototype as unknown as { scrollIntoView: unknown }).scrollIntoView = scrollSpy;
+        const genStore = useGeneratorStore();
+        const cp = await mountControlPanel(COLAB_MOSS_MODEL_ID);
+        genStore.config.prompt = 'a small test lantern';
+        genStore.config.count = 1;
         invokeMock.mockClear();
+        toastAdd.mockClear();
+
         await cp.get('[data-testid="generate-btn"]').trigger('click');
         await flushPromises();
+
+        expect(genStore.promptGroups).toHaveLength(0);
+        expect(genStore.lastColabHandoff?.modelId).toBe(COLAB_MOSS_MODEL_ID);
+        expect(genStore.lastGenerationError).toBe('');
         expect(invokeMock).not.toHaveBeenCalledWith('custom_http_request', expect.anything());
+        const invokedCommands = invokeMock.mock.calls.map(([cmd]) => cmd);
+        expect(invokedCommands).not.toContain('colab_start_server');
+        expect(invokedCommands).not.toContain('colab_stop_server');
+        expect(toastAdd.mock.calls.some(([options]) => options?.severity === 'error')).toBe(false);
+        const info = toastAdd.mock.calls.find(([options]) => options?.severity === 'info');
+        expect(info?.[0]?.summary).toBe('Notebook values prepared');
+        expect(info?.[0]?.detail).toContain('Nothing was sent to Colab');
+        expect(scrollSpy).toHaveBeenCalled();
 
-        // Dropdown badge check: MOSS has Ref Img badge while JANKU does not
-        const select = cp.getComponent('[data-testid="proxy-model-select"]');
-        await select.find('.p-select-dropdown').trigger('click');
-        await flushPromises();
-        const mossOption = cp.findAll('.p-select-option').find((o) => o.text().includes('Colab MOSS-Image'));
-        expect(mossOption?.text()).toContain('Ref Img');
-
-        // Also ensure handoff edit builder formats Cell 4 properly when reference filename is supplied
-        const editHandoff = buildColabNotebookHandoff({
-            modelId: COLAB_MOSS_MODEL_ID,
-            prompt: 'change cup to cobalt blue',
-            negativePrompt: '',
-            width: 1024,
-            height: 1024,
-            steps: 30,
-            cfg: 4.0,
-            seed: -1,
-            loraStrength: 1.0,
-            autoTrigger: false,
-            variant: 'sft',
-            samplerName: 'euler',
-            scheduler: 'normal',
-            enableSlg: false,
-            loraFilename: 'None',
-            referenceFileName: 'desk.png',
-        });
-        expect(editHandoff.workflow).toBe('edit');
-        expect(editHandoff.parametersText).toContain('EDIT_INSTRUCTION');
-        expect(editHandoff.parametersText).toContain('desk.png');
+        if (originalScroll === undefined) {
+            delete (Element.prototype as unknown as { scrollIntoView?: unknown }).scrollIntoView;
+        } else {
+            (Element.prototype as unknown as { scrollIntoView: unknown }).scrollIntoView = originalScroll;
+        }
     });
 
-    it('handles ownership 409 conflicts, free-tier 403 gating, stale status reset, and ModelManager controls', async () => {
-        const modelsStore = useModelsStore();
-        await modelsStore.initColabEnvironment();
-        modelsStore.colabExecutionMode = 'eligible_bridge';
-        modelsStore.colabHealth['http://127.0.0.1:2504'] = 'online';
-
-        // 409 user-owned conflict keeps existing session untouched and surfaces conflict flag
-        invokeMock.mockImplementation(async (cmd: string) => {
-            if (cmd === 'custom_http_request') {
-                return { ok: false, status: 409, bodyText: 'Colab session is user-owned.' };
-            }
-            return undefined;
-        });
-
-        const conflictRes = await modelsStore.switchColabModel(COLAB_MOSS_MODEL_ID);
-        expect(conflictRes.ok).toBe(false);
-        expect(conflictRes.conflict).toBe(true);
-        expect(modelsStore.colabSwitchState).toBe('conflict_user_owned');
-
-        // Health offline clears stale ownership and resets switchState
-        invokeMock.mockRejectedValueOnce(new Error('tcp connect error'));
-        const healthRes = await modelsStore.checkColabHealth('http://127.0.0.1:2504');
-        expect(healthRes.ok).toBe(false);
-        expect(modelsStore.colabHealth['http://127.0.0.1:2504']).toBe('offline');
-        expect(modelsStore.colabSessionOwnership).toBe('unknown');
-
-        // Standby / Free-Tier /health must NOT mark :2504 online, and Select must still switch locally & sync Create
-        invokeMock.mockResolvedValueOnce({
-            ok: true,
-            status: 200,
-            bodyText: JSON.stringify({
-                status: 'free_tier_handoff_required',
-                active_model_id: COLAB_PEPPER0_MODEL_ID,
-                eligibility: {
-                    tier: 'unknown',
-                    has_compute_units: false,
-                    headless_permitted: false,
-                    detail: 'Free Tier',
-                },
-            }),
-        });
-        const standbyRes = await modelsStore.checkColabHealth('http://127.0.0.1:2504');
-        expect(standbyRes.ok).toBe(false);
-        expect(modelsStore.colabHealth['http://127.0.0.1:2504']).toBe('standby');
-
-        const genStoreSync = useGeneratorStore();
-        genStoreSync.config.model = COLAB_PEPPER0_MODEL_ID;
-        const freeSwitchRes = await modelsStore.switchColabModel(COLAB_MOSS_MODEL_ID, { variant: 'base' });
-        expect(freeSwitchRes.ok).toBe(true);
-        expect(modelsStore.colabActiveModelId).toBe(COLAB_MOSS_MODEL_ID);
-
-        // Eligible bridge startup forwards selected MOSS model/variant instead of hardcoding JANKU
-        modelsStore.colabExecutionMode = 'eligible_bridge';
-        modelsStore.colabRepoPath = 'E:\\tmp\\pepper0-colab-api';
-        modelsStore.colabHealth['http://127.0.0.1:2504'] = 'offline';
-        invokeMock.mockImplementation(async (cmd: string, args: any) => {
-            if (cmd === 'colab_start_server') {
-                expect(args.modelId).toBe(COLAB_MOSS_MODEL_ID);
-                expect(args.variant).toBe('base');
-                return { port: 2504, pid: 999, sharedSession: true, alreadyOnline: false, message: 'started' };
-            }
-            if (cmd === 'custom_http_request' && args?.request?.url?.includes('/health')) {
-                return {
-                    ok: true,
-                    status: 200,
-                    bodyText: JSON.stringify({
-                        status: 'ready',
-                        active_model_id: COLAB_MOSS_MODEL_ID,
-                        active_variant: 'base',
-                    }),
-                };
-            }
-            return [];
-        });
-        const mossStartSummary = await modelsStore.startColabServer({ modelId: COLAB_MOSS_MODEL_ID, variant: 'base' });
-        expect(mossStartSummary).toContain('MOSS-Image');
-        expect(modelsStore.colabActiveModelId).toBe(COLAB_MOSS_MODEL_ID);
-
-        // 403 policy block reverts execution mode cleanly to free_tier_notebook
-        modelsStore.colabHealth['http://127.0.0.1:2504'] = 'online';
-        invokeMock.mockResolvedValue({ ok: false, status: 403, bodyText: 'Colab Free Tier requires Notebook Handoff.' });
-        const policyRes = await modelsStore.switchColabModel(COLAB_MOSS_MODEL_ID);
-        expect(policyRes.policyBlocked).toBe(true);
-        expect(modelsStore.colabExecutionMode).toBe('free_tier_notebook');
-
-        modelsStore.colabActiveModelId = COLAB_PEPPER0_MODEL_ID;
-        genStoreSync.config.model = COLAB_PEPPER0_MODEL_ID;
-
-        const mm = mount(ModelManager, {
-            props: { visible: false, initialTab: 'colab' },
-            global: {
-                plugins: [PrimeVue],
-                directives: { tooltip: Tooltip },
-                stubs: { teleport: true },
-            },
-        });
-        await mm.setProps({ visible: true });
-        await flushPromises();
-        expect(mm.find('[data-testid="colab-execution-mode"]').exists()).toBe(true);
-        expect(mm.get('[data-testid="colab-registry-table"]').text()).toContain('MOSS-Image');
-        expect(mm.get('[data-testid="colab-registry-table"]').text()).toContain('Shared VM');
-
-        // Start Server is disabled in Free-Tier mode, and Adapter Select switches to MOSS + syncs Create
-        const startServerBtn = mm.findAll('button').find((b) => b.text().trim() === 'Start Server');
-        expect((startServerBtn?.element as HTMLButtonElement | undefined)?.disabled).toBe(true);
-        const selectAdapterBtn = mm.get('[data-testid="colab-registry-table"]').findAll('button').find((b) => b.text().trim() === 'Select');
-        await selectAdapterBtn!.trigger('click');
-        await flushPromises();
-        expect(modelsStore.colabActiveModelId).toBe(COLAB_MOSS_MODEL_ID);
-        expect(genStoreSync.config.model).toBe(COLAB_MOSS_MODEL_ID);
-    });
-
-    it('resolves separate prompt profile and keeps Colab MOSS PNG metadata distinct from HF Space MOSS', async () => {
+    it('resolves a separate prompt profile and keeps notebook MOSS PNG metadata distinct from HF Space MOSS', async () => {
         vi.spyOn(imageCache, 'saveToCache').mockResolvedValue(undefined);
         const modelsStore = useModelsStore();
         await modelsStore.initColabEnvironment();
@@ -364,17 +466,26 @@ describe('Colab multi-model registry, MOSS adapter controls, and Free-Tier hando
         expect(target.profileKey).toBe(PROFILE_KEYS.colabMoss);
         expect(resolvePromptProfile(target).id).toBe(PROFILE_KEYS.colabMoss);
 
+        const bundle = await genStore.prepareColabHandoff();
         const pngHeader = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
-        const imported = await genStore.importColabImages([
-            { fileName: 'moss_test.png', mimeType: 'image/png', bytes: pngHeader },
-        ]);
+        const imported = await genStore.importExternalImages(
+            [{ name: 'moss_test.png', mimeType: 'image/png', base64: btoa(String.fromCharCode(...pngHeader)) }],
+            { handoff: bundle, confirmHandoff: true, seed: null }
+        );
         expect(imported).toBe(1);
         const img = genStore.selectedImage!;
         expect(img.snapshot?.modelId).toBe(COLAB_MOSS_MODEL_ID);
+        expect(img.snapshot?.provenance).toBe('user_confirmed');
 
         const entries = buildMetadataEntriesFromSnapshot(img.snapshot, img);
+        // Imported provenance must not be laundered into app-authored export metadata.
+        expect(entries).toEqual([]);
+
+        // A generated notebook snapshot has no provenance and still embeds its metadata.
+        const generatedSnapshot = { ...img.snapshot!, provenance: undefined, metadataNote: undefined };
+        const generatedEntries = buildMetadataEntriesFromSnapshot(generatedSnapshot, img);
         // Simulate external inspection when model name looks like MOSS: must stay provider='proxy'
-        const entriesWithMossName: [string, string][] = entries.map(([k, v]) =>
+        const entriesWithMossName: [string, string][] = generatedEntries.map(([k, v]) =>
             k === 'MOSS_Model' ? [k, MOSS_CANONICAL_MODEL] : [k, v]
         );
         const inspected = entriesToInspectedRecord(entriesWithMossName, 'moss_test.png');
@@ -386,10 +497,9 @@ describe('Colab multi-model registry, MOSS adapter controls, and Free-Tier hando
         expect(inspected?.enableSlg).toBe(false);
     });
 
-    it('serializes concurrent Colab runs, supports MOSS cancel, and holds 1280x860 & 1024x720 themes/layout', async () => {
+    it('serializes shared GPU work and holds the 1280x860 and 1024x720 bounded-pane layout', async () => {
         const modelsStore = useModelsStore();
         await modelsStore.initColabEnvironment();
-        modelsStore.colabExecutionMode = 'eligible_bridge';
 
         const events: string[] = [];
         let activeCount = 0;
@@ -404,52 +514,22 @@ describe('Colab multi-model registry, MOSS adapter controls, and Free-Tier hando
                 activeCount -= 1;
             });
 
-        await Promise.all([job('janku'), job('moss')]);
+        await Promise.all([job('first'), job('second')]);
         expect(maxActive).toBe(1);
-        expect(events).toEqual(['janku:start', 'janku:end', 'moss:start', 'moss:end']);
+        expect(events).toEqual(['first:start', 'first:end', 'second:start', 'second:end']);
 
         const genStore = useGeneratorStore();
         genStore.config.provider = 'proxy';
         genStore.config.model = COLAB_MOSS_MODEL_ID;
-        genStore.config.prompt = 'test cancel prompt';
+        genStore.config.prompt = 'test notebook layout prompt';
         genStore.config.count = 1;
-        let resolveGenerate!: (value: unknown) => void;
-        invokeMock.mockImplementation((cmd: string, args?: { request?: { url?: string } }) => {
-            if (cmd === 'custom_http_request' && args?.request?.url?.includes('/api/cancel')) {
-                resolveGenerate?.({ ok: false, status: 499, bodyText: 'Cancelled' });
-                return Promise.resolve({
-                    ok: true,
-                    status: 200,
-                    bodyText: JSON.stringify({ cancelled: true, server_interrupted: true, mode: 'comfyui_interrupt' }),
-                });
-            }
-            if (cmd === 'custom_http_request') {
-                return new Promise((resolve) => {
-                    resolveGenerate = resolve;
-                });
-            }
-            return Promise.resolve('');
-        });
-        const inFlight = genStore.generate();
-        await new Promise((r) => setTimeout(r, 10));
-        await genStore.cancelActiveGeneration();
-        await inFlight.catch(() => undefined);
-        expect(genStore.isGenerating).toBe(false);
-        expect(invokeMock).toHaveBeenCalledWith(
-            'custom_http_request',
-            expect.objectContaining({
-                request: expect.objectContaining({ url: 'http://127.0.0.1:2504/api/cancel', method: 'POST' }),
-            })
-        );
 
         const themeStore = useThemeStore();
         for (const [w, h, pref] of [
             [1280, 860, 'light'] as const,
             [1024, 720, 'dark'] as const,
         ]) {
-            Object.defineProperty(window, 'innerWidth', { value: w, configurable: true, writable: true });
-            Object.defineProperty(window, 'innerHeight', { value: h, configurable: true, writable: true });
-            window.dispatchEvent(new Event('resize'));
+            setViewport(w, h);
             themeStore.setPreference(pref);
 
             const appWrapper = mount(App, {
@@ -459,6 +539,9 @@ describe('Colab multi-model registry, MOSS adapter controls, and Free-Tier hando
             const adv = appWrapper.get('[data-testid="advanced-settings"]').element as HTMLDetailsElement;
             expect(adv.open).toBe(false);
             expect(appWrapper.get('[data-testid="generate-btn"]').isVisible()).toBe(true);
+            const panel = appWrapper.get('[data-testid="colab-notebook-panel"]');
+            expect(panel.element.closest('.control-section')).toBeTruthy();
+            expect(appWrapper.get('[data-testid="colab-handoff-btn"]').isVisible()).toBe(true);
             appWrapper.unmount();
         }
     });

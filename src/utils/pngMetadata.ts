@@ -183,6 +183,250 @@ export function readPngTextChunks(bytes: Uint8Array): [string, string][] {
     return entries;
 }
 
+export interface ComfyUiPromptMetadata {
+    seed?: number;
+    steps?: number;
+    cfg?: number;
+    samplerName?: string;
+    scheduler?: string;
+    width?: number;
+    height?: number;
+    unetName?: string;
+    loraName?: string;
+    /** Present only when the graph has more than one candidate and cannot be resolved deterministically. */
+    warnings?: string[];
+}
+
+export interface EmbeddedPngMetadata {
+    kind: 'perchance' | 'comfyui';
+    provenance: 'embedded';
+    record: InspectedRecord | null;
+    comfy: ComfyUiPromptMetadata | null;
+}
+
+type ComfyNodeEntry = {
+    id: string;
+    class_type?: unknown;
+    inputs: Record<string, unknown>;
+};
+
+function asFiniteNumber(value: unknown): number | undefined {
+    if (typeof value === 'number' && Number.isFinite(value)) return value;
+    if (typeof value === 'string' && value.trim() !== '' && Number.isFinite(Number(value))) return Number(value);
+    return undefined;
+}
+
+function asText(value: unknown): string | undefined {
+    return typeof value === 'string' && value.trim() !== '' ? value : undefined;
+}
+
+function asInputLink(value: unknown): string | null {
+    if (!Array.isArray(value) || value.length < 2) return null;
+    const [rawId, rawOutput] = value;
+    if (typeof rawId !== 'string' && typeof rawId !== 'number') return null;
+    if (asFiniteNumber(rawOutput) === undefined) return null;
+    return String(rawId);
+}
+
+function isSamplerNode(node: ComfyNodeEntry): boolean {
+    return typeof node.class_type === 'string' && /^KSampler/i.test(node.class_type);
+}
+
+function isImageOutputNode(node: ComfyNodeEntry): boolean {
+    return typeof node.class_type === 'string' && /^(SaveImage|PreviewImage)$/i.test(node.class_type);
+}
+
+/**
+ * Walk upstream from the saved-image nodes and return the nearest KSampler pass only.
+ * A base pass behind the nearest (hires) sampler is intentionally not reached.
+ */
+function findNearestSamplers(
+    nodesById: Map<string, ComfyNodeEntry>,
+    startIds: string[]
+): ComfyNodeEntry[] {
+    const visited = new Set<string>();
+    let frontier = [...startIds];
+    while (frontier.length) {
+        const next: string[] = [];
+        const found: ComfyNodeEntry[] = [];
+        for (const id of frontier) {
+            if (visited.has(id)) continue;
+            visited.add(id);
+            const node = nodesById.get(id);
+            if (!node) continue;
+            if (isSamplerNode(node)) {
+                found.push(node);
+                continue;
+            }
+            for (const value of Object.values(node.inputs)) {
+                const link = asInputLink(value);
+                if (link && nodesById.has(link)) next.push(link);
+            }
+        }
+        if (found.length) return found;
+        frontier = next;
+    }
+    return [];
+}
+
+/** Nearest node upstream of the chosen sampler that carries both width and height. */
+function findNearestDimensions(
+    nodesById: Map<string, ComfyNodeEntry>,
+    startId: string
+): { width?: number; height?: number; warning?: string } {
+    const visited = new Set<string>();
+    let frontier = [startId];
+    while (frontier.length) {
+        const next: string[] = [];
+        const matches: { width: number; height: number }[] = [];
+        for (const id of frontier) {
+            if (visited.has(id)) continue;
+            visited.add(id);
+            const node = nodesById.get(id);
+            if (!node) continue;
+            const width = asFiniteNumber(node.inputs.width);
+            const height = asFiniteNumber(node.inputs.height);
+            if (width !== undefined && height !== undefined) {
+                matches.push({ width, height });
+                continue;
+            }
+            if (isSamplerNode(node) && id !== startId) continue;
+            for (const value of Object.values(node.inputs)) {
+                const link = asInputLink(value);
+                if (link && nodesById.has(link)) next.push(link);
+            }
+        }
+        if (matches.length) {
+            const distinct = new Set(matches.map((match) => `${match.width}x${match.height}`));
+            if (distinct.size === 1) return matches[0];
+            return {
+                warning:
+                    'More than one width and height pair is reachable from the final sampler; the image size was left unset.',
+            };
+        }
+        frontier = next;
+    }
+    return {};
+}
+
+/**
+ * Read the ComfyUI `prompt` graph stored in a PNG text chunk. Returns null when
+ * the JSON is malformed, there is no KSampler node, or no usable value is found.
+ */
+export function parseComfyUiPromptChunk(raw: string): ComfyUiPromptMetadata | null {
+    if (textEncoder.encode(raw).length > MAX_PNG_TEXT_BYTES) return null;
+    let parsed: unknown;
+    try {
+        parsed = JSON.parse(raw);
+    } catch {
+        return null;
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+
+    const nodesById = new Map<string, ComfyNodeEntry>();
+    for (const [id, rawNode] of Object.entries(parsed as Record<string, unknown>)) {
+        if (!rawNode || typeof rawNode !== 'object' || Array.isArray(rawNode)) continue;
+        const candidate = rawNode as Record<string, unknown>;
+        const inputs =
+            candidate.inputs && typeof candidate.inputs === 'object' && !Array.isArray(candidate.inputs)
+                ? (candidate.inputs as Record<string, unknown>)
+                : {};
+        nodesById.set(id, { id, class_type: candidate.class_type, inputs });
+    }
+    const nodes = [...nodesById.values()];
+
+    const warnings: string[] = [];
+    const outputNodes = nodes.filter(isImageOutputNode);
+    let candidates = outputNodes.length
+        ? findNearestSamplers(
+              nodesById,
+              outputNodes.map((node) => node.id)
+          )
+        : [];
+    if (!candidates.length) {
+        candidates = nodes.filter(isSamplerNode);
+    }
+    if (!candidates.length) return null;
+
+    const sampler = candidates[0];
+    if (candidates.length > 1) {
+        warnings.push(
+            'More than one KSampler pass could produce the saved image; values were taken from the first candidate.'
+        );
+    }
+
+    const inputs = sampler.inputs;
+    const metadata: ComfyUiPromptMetadata = {};
+    const seed = asFiniteNumber(inputs.seed) ?? asFiniteNumber(inputs.noise_seed);
+    if (seed !== undefined) metadata.seed = seed;
+    const steps = asFiniteNumber(inputs.steps);
+    if (steps !== undefined) metadata.steps = steps;
+    const cfg = asFiniteNumber(inputs.cfg);
+    if (cfg !== undefined) metadata.cfg = cfg;
+    const samplerName = asText(inputs.sampler_name);
+    if (samplerName) metadata.samplerName = samplerName;
+    const scheduler = asText(inputs.scheduler);
+    if (scheduler) metadata.scheduler = scheduler;
+
+    const dimensions = findNearestDimensions(nodesById, sampler.id);
+    if (dimensions.width !== undefined && dimensions.height !== undefined) {
+        metadata.width = dimensions.width;
+        metadata.height = dimensions.height;
+    } else if (dimensions.warning) {
+        warnings.push(dimensions.warning);
+    }
+    if (metadata.width === undefined || metadata.height === undefined) {
+        for (const node of nodes) {
+            const width = asFiniteNumber(node.inputs.width);
+            const height = asFiniteNumber(node.inputs.height);
+            if (width !== undefined && height !== undefined) {
+                metadata.width = width;
+                metadata.height = height;
+                break;
+            }
+        }
+    }
+
+    for (const node of nodes) {
+        if (metadata.unetName === undefined) {
+            const unetName = asText(node.inputs.unet_name);
+            if (unetName) metadata.unetName = unetName;
+        }
+        if (metadata.loraName === undefined) {
+            const loraName = asText(node.inputs.lora_name);
+            if (loraName) metadata.loraName = loraName;
+        }
+    }
+
+    if (warnings.length) metadata.warnings = warnings;
+    const hasUsableValue = Object.entries(metadata).some(
+        ([key, value]) => key !== 'warnings' && value !== undefined
+    );
+    return hasUsableValue ? metadata : null;
+}
+
+/**
+ * Classify which embedded values a PNG carries. Perchance/MOSS text chunks win
+ * over the ComfyUI prompt graph; files with neither return null.
+ */
+export function readEmbeddedPngMetadata(bytes: Uint8Array, filePath?: string): EmbeddedPngMetadata | null {
+    let entries: [string, string][];
+    try {
+        entries = readPngTextChunks(bytes);
+    } catch {
+        return null;
+    }
+    const record = entriesToInspectedRecord(entries, filePath);
+    if (record) {
+        return { kind: 'perchance', provenance: 'embedded', record, comfy: null };
+    }
+    const promptChunk = entries.find(([key]) => key === 'prompt');
+    if (!promptChunk) return null;
+    const comfy = parseComfyUiPromptChunk(promptChunk[1]);
+    if (!comfy) return null;
+    return { kind: 'comfyui', provenance: 'embedded', record: null, comfy };
+}
+
 export function insertPngTextChunks(bytes: Uint8Array, entries: [string, string][]): Uint8Array {
     if (!isPngBytes(bytes)) {
         throw new Error('Not a valid PNG file.');
@@ -250,6 +494,10 @@ export function buildMetadataEntriesFromSnapshot(
     image: GeneratedImage | null
 ): [string, string][] {
     if (!snapshot) return [];
+
+    // An imported snapshot keeps the bytes' original chunks. Writing them again would turn an
+    // embedded, user-confirmed or unknown value into fresh app-authored metadata.
+    if (snapshot.provenance) return [];
 
     const seedVal = typeof image?.seed === 'number' ? image.seed : snapshot.requested.requestedSeed;
     const created = formatIsoLocal(snapshot.capturedAt || new Date());
@@ -389,6 +637,7 @@ export function entriesToInspectedRecord(
             : providerEndpoint
               ? formatProviderLabel('proxy', providerEndpoint)
               : 'Imported File Metadata',
+        endpointLabel: providerEndpoint,
         modelId: modelIdRaw,
         modelName: modelRaw,
         artStyle: map.get('Perchance_Style'),
@@ -407,7 +656,9 @@ export function entriesToInspectedRecord(
         width,
         height,
         seed,
-        seedSource: seed !== undefined ? 'server' : 'unknown',
+        // Imported metadata is evidence embedded in the file, not a response
+        // from a server in this app session.
+        seedSource: seed !== undefined ? 'embedded' : 'unknown',
         createdAt: map.get('MOSS_Created'),
         scratchpadPositive: map.get('Perchance_ScratchpadPositive'),
         scratchpadNegative: map.get('Perchance_ScratchpadNegative'),

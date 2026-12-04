@@ -53,17 +53,6 @@ function pngResponse() {
     return { base64: PNG_1PX, mimeType: 'image/png' };
 }
 
-function customHttpOk(text: string) {
-    return {
-        status: 200,
-        statusText: 'OK',
-        ok: true,
-        contentType: 'application/json',
-        bodyBase64: '',
-        bodyText: text,
-    };
-}
-
 function makeEntry(fileName: string, mimeType = 'image/png'): SampleFolderFileEntry {
     return {
         path: `C:\\samples\\${fileName}`,
@@ -304,26 +293,21 @@ describe('Sample folder reference images', () => {
         expect(genStore.sampleFolderFiles).toEqual([]);
     });
 
-    it('never sends reference_image_b64 or reads sample folder files for proxy/Colab models', async () => {
-        let capturedBody = '';
-
-        invokeMock.mockImplementation(async (cmd: string, args: any) => {
+    it('never sends reference_image_b64 or reads sample folder files for notebook models', async () => {
+        invokeMock.mockImplementation(async (cmd: string) => {
             if (cmd === 'list_sample_folder_images') {
                 return [makeEntry('pose.png')];
-            }
-            if (cmd === 'custom_http_request') {
-                capturedBody = args.request.body;
-                return customHttpOk(JSON.stringify({ b64_json: PNG_1PX }));
             }
             return null;
         });
 
         vi.spyOn(imageCache, 'saveToCache').mockResolvedValue();
-        vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock-pepper0-1');
+        vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock-notebook-1');
 
         const genStore = useGeneratorStore();
         await genStore.loadSampleFolder('C:\\samples');
 
+        // JANKU accepts no reference images: generate prepares a handoff and makes no request.
         genStore.config.provider = 'proxy';
         genStore.config.model = COLAB_PEPPER0_MODEL_ID;
         genStore.config.prompt = 'same pose, red jacket';
@@ -331,18 +315,26 @@ describe('Sample folder reference images', () => {
         genStore.config.artStyle = 'No Style';
         genStore.config.count = 1;
 
-        await genStore.generate();
+        const result = await genStore.generate();
 
-        const sent = JSON.parse(capturedBody);
-        expect(sent.positive_prompt).toBe('same pose, red jacket');
-        expect(sent.reference_image_b64).toBeUndefined();
-        expect(capturedBody).not.toContain('reference_image_b64');
+        expect(result).toEqual({ handoffPrepared: true });
+        expect(genStore.promptGroups).toHaveLength(0);
+        expect(genStore.lastColabHandoff?.workflow).toBe('janku');
+        expect(JSON.stringify(genStore.lastColabHandoff)).not.toContain('reference_image_b64');
+        expect(invokeMock.mock.calls.some(([cmd]) => cmd === 'custom_http_request')).toBe(false);
         expect(invokeMock.mock.calls.some(([cmd]) => cmd === 'read_local_file_base64')).toBe(false);
 
-        const image = genStore.selectedImage;
-        expect(image?.status).toBe('completed');
-        expect(image?.snapshot?.requested.sampleFolderPath).toBeUndefined();
-        expect(image?.snapshot?.requested.sampleFileNames).toBeUndefined();
+        // MOSS hints the sample filename for the notebook Edit cell and still makes no request.
+        genStore.config.model = 'colab-moss-image';
+        genStore.config.prompt = 'change the jacket to red';
+        const mossResult = await genStore.generate();
+
+        expect(mossResult).toEqual({ handoffPrepared: true });
+        expect(genStore.lastColabHandoff?.workflow).toBe('moss_edit');
+        expect(genStore.lastColabHandoff?.notes.join(' ')).toContain('pose.png');
+        expect(genStore.lastColabHandoff?.fields.some((field) => field.key === 'WIDTH')).toBe(false);
+        expect(invokeMock.mock.calls.some(([cmd]) => cmd === 'custom_http_request')).toBe(false);
+        expect(invokeMock.mock.calls.some(([cmd]) => cmd === 'read_local_file_base64')).toBe(false);
     });
 
     it('forwards sample images as data URLs to Pollinations image edits', async () => {

@@ -66,7 +66,7 @@ function originOf(raw: string): string {
     }
 }
 
-function isColabBridgeUrl(raw: string): boolean {
+function isLocalCustomEndpointUrl(raw: string): boolean {
     return originOf(raw) !== '' && originOf(raw) === COLAB_PEPPER0_ORIGIN;
 }
 
@@ -156,14 +156,17 @@ export function resolveImageTarget(snapshot: ImageTargetSnapshot): ImageTarget {
                 'exact',
             );
         }
-        if (customModel.id === COLAB_PEPPER0_MODEL_ID || isColabBridgeUrl(customModel.url)) {
+        if (customModel.id === COLAB_PEPPER0_MODEL_ID) {
             return verifiedTarget(
                 'proxy',
                 COLAB_PEPPER0_MODEL_ID,
-                'Local Colab Diffusers bridge (JANKU v5 + Pepper0)',
+                'Colab JANKU v5 + Pepper0 notebook (manual, unverified)',
                 PROFILE_KEYS.colabPepper0,
                 'exact',
             );
+        }
+        if (isLocalCustomEndpointUrl(customModel.url)) {
+            return genericTarget('proxy', 'Local custom endpoint');
         }
         // Custom ids, names and URLs are user text and may carry secrets, so none of them travel.
         return genericTarget('proxy', 'Custom HTTP image endpoint (model unknown)');

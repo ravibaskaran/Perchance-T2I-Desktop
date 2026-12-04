@@ -22,27 +22,32 @@ The app selects guidance using the effective image target, but most profiles des
 
 ### Documentation status
 
-| Document | Status as of 2026-12-03 |
+| Document | Status as of 2026-12-04 |
 | --- | --- |
 | [Product](PRODUCT.md), [Design](DESIGN.md), [UI architecture](docs/ui-redesign-architecture.md), [scratchpad design](docs/scratchpad-design.md) | Current product and behavior reference, subject to the limitations in the audit. |
 | [Independent UI audit](docs/ui-redesign-audit-2026-12-03.md), [bug inventory](BUGS.md) | Findings and their verification status. |
 | [UI implementation plan](docs/ui-redesign-plan.md) | Implementation record; later audit results are linked from it. |
 | [Architecture review](ARCHITECTURE-REVIEW.md), [stabilization plan](PLAN.md), [Colab plan](docs/pepper0-colab-plan.md), [OpenCode handoff](docs/opencode-ui-redesign-handoff.md) | Historical records, not current release instructions. |
-| [Colab bridge guide](colabimageapi/README.md), [Space template](docs/HF_FLUX_SPACE_TEMPLATE.md), [Anime4K note](public/weights/anime4k/README.md) | Feature-specific references; actual provider availability and policy may change. |
-| [Project instructions](AGENTS.md), [bridge requirements](colabimageapi/requirements.txt) | Rules and dependency input, not editable as part of documentation drift without their own approval. The known credential fallback conflicts with the stated policy and remains open. |
+| [Space template](docs/HF_FLUX_SPACE_TEMPLATE.md), [Anime4K note](public/weights/anime4k/README.md) | Feature-specific references; actual provider availability and policy may change. |
+| [Project instructions](AGENTS.md) | Rules, not editable as part of documentation drift without their own approval. The known credential fallback conflicts with the stated policy and remains open. |
 
 ![Main UI](https://github.com/manh9011/Perchance-T2I-Desktop/blob/master/assets/main_ui.PNG?raw=true)
 
 ## ✨ Supported Providers (4 Backends)
 
-The active backend is chosen in **Manage Providers** (`ModelManager.vue`) and stored in `generatorStore.config.provider`. Custom HTTP endpoints are managed in the **Local Colab & Endpoints** section of that dialog.
+The active backend is chosen in **Manage Providers** (`ModelManager.vue`) and stored in `generatorStore.config.provider`. Custom HTTP endpoints and the Colab notebook rows are managed in the **Endpoints & Colab Notebooks** section of that dialog.
 
-### 1. Community Proxy & Local Colab (`proxy`)
+### 1. Community Proxy, Colab Notebooks and Custom Endpoints (`proxy`)
 
-- Built-in `zimage` and `flux` models through the bundled Cloudflare worker proxy (no key required), plus any **custom HTTP/JSON endpoint** with `{prompt}`, `{negative}`, `{seed}`, `{width}`, `{height}`, `{cfg}` style placeholders.
-- **Integrated multi-model Colab registry & Free-Tier Notebook Handoff (`colabimageapi/`)**: registers **`colab-pepper0-janku`** (`JANKU v5` + `Pepper0 Illustrious v1.1`, `1024x1024`, `30` steps, `CFG 5.0`, LoRA `0.7`, auto `pepper0` trigger) and **`colab-moss-image`** (ComfyUI `SFT`/`Base`, `euler`/`dpmpp_2m`/`dpmpp_2m_sde`/`uni_pc`, `simple`/`normal`/`karras`/`beta`, SLG toggle, L2-validated `.safetensors` LoRA, 1-image Cell 4 Edit).
-- **Colab policy compliance (Path B1):** [Google's Colab FAQ](https://research.google.com/colaboratory/faq.html#resource-limits) restricts remote control and notebook-UI bypass on free managed runtimes without compute units. On Colab Free Tier, the desktop app defaults to **Notebook Handoff & PNG Import** (copying validated cell parameters for your browser notebook and importing generated PNGs into Library with preserved metadata), while the local `:2504` bridge enforces pre-flight eligibility (`403` on Free Tier) and session-ownership protection (`409` instead of terminating user-owned VMs).
-- Uses lazy NVMe caching by default with eager preload fallback (`--preload-weights` / `Preload Weights`), serializes requests via `runWithColabLock`, supports `POST /api/switch` and `POST /api/cancel`, and passes `CIVITAI_API_TOKEN` ephemerally for JANKU (`src-tauri/src/secrets.rs`). Ephemeral VM storage (`/content/`) resets when a Colab runtime disconnects.
+- Built-in `zimage` and `flux` models through the bundled Cloudflare worker proxy (no key required), plus any **custom HTTP/JSON endpoint** with `{prompt}`, `{negative}`, `{seed}`, `{width}`, `{height}`, `{cfg}` style placeholders. Endpoints users already created are unchanged.
+- **Colab notebooks (manual).** Automatic desktop-controlled Colab execution is no longer supported and is not planned to return. [Google's Colab FAQ](https://research.google.com/colaboratory/faq.html#resource-limits) (checked 2026-12-04) disallows remote control and bypassing the notebook UI on managed runtimes running free of charge without a positive compute-unit balance. The app therefore removed the Python bridge, model registry and MOSS adapter under `colabimageapi`, the five Colab Tauri commands, the three Civitai token commands and their Settings fields, the execution-mode selector, paid compute-unit and eligibility messages, the repository folder, shared-session and preload toggles, the Start, Stop and Check Health buttons, the registry health table, logs and bridge diagnostics. Removing only the eligibility check would have left headless endpoints reachable, so the whole path was removed. A Civitai key already saved in Windows Credential Manager is not deleted or changed; the app no longer has a control for it. Three bridge-only endpoint templates (Pepper0, OpenAI images and Direct Image Stream) were removed because they hard-coded the retired local server.
+- **Supported workflow.** Choose **MOSS-Image** or **JANKU** in the app, enter the prompt and settings, prepare the notebook values, open the notebook link, paste each value into the notebook form field with the same name, run the cell manually, download the image, then import it into the app. Preparing values only copies text. It never means Colab started, a model loaded or an image was generated.
+- **MOSS default.** The default Colab notebook entry is MOSS-Image; a fresh install still starts on the non-Colab built-in model and is never switched to Colab. The three legacy model ids (`colab-zimage-turbo`, `colab-qwen-image-2-1`, `colab-minimax-h3-image`) resolve to MOSS-Image. An existing explicit JANKU selection is preserved, a saved selection that is not a Colab notebook model (a built-in model, a custom endpoint or another provider) is never switched to Colab, and historical prompt groups are not rewritten.
+- **MOSS notebook contract** (user notebook revision `7041db27`). The text-to-image cell "3. MOSS-Image Text-to-Image Generation" takes `MODEL_CHOICE` ("SFT (instruction-tuned)" or "Base (raw)"), `PROMPT`, `NEGATIVE_PROMPT`, `WIDTH`/`HEIGHT` (512 to 2048, steps of 16), `LORA_FILENAME` (`None`, `auto` or an L2-safe `.safetensors` filename), `LORA_STRENGTH` (0 to 2), `STEPS` (slider 10 to 50), `CFG` (a number field with no range limit), `SAMPLER_NAME` (`er_sde`, `euler`, `euler_ancestral`, `dpmpp_2m`, `dpmpp_sde`, `dpmpp_2m_sde`, `uni_pc`, `res_multistep`, `lcm`), `SCHEDULER` (`simple`, `normal`, `karras`, `exponential`, `sgm_uniform`, `ddim_uniform`, `beta`), `SEED` (0 means random), `ENABLE_SLG` and `AUTO_DOWNLOAD`. The edit cell "4. MOSS-Image Edit" takes `UPLOAD_SOURCE_IMAGE`, `MODEL_CHOICE`, `EDIT_INSTRUCTION`, `NEGATIVE_PROMPT`, `LORA_FILENAME`, `LORA_STRENGTH`, `STEPS`, `CFG` (the notebook recommends 4.0), `SEED` (0 means random) and `AUTO_DOWNLOAD`; it has no size, sampler, scheduler or SLG field. The notebook form fields are single-line, so a prompt with line breaks gets a single-line copy variant. The app warns instead of silently changing a setting the notebook does not support. Because the MOSS notebook cells assign their own values, the app offers each field with its own Copy button rather than one paste-in Python block. The real seed is only printed in the notebook, so the app cannot know it unless the user types it or the file carries it.
+- **JANKU (unverified).** JANKU remains selectable as a manual notebook workflow with its own CFG, steps, LoRA strength and auto `pepper0` trigger settings. Its field names were not checked against the JANKU notebook in this task, and the UI labels it Unverified. The JANKU flow is not claimed to work end to end.
+- **Imported image metadata.** PNG files are checked for embedded metadata: the app's own `Perchance_*`/`MOSS_*` keys, or a ComfyUI workflow `prompt` chunk carrying the KSampler seed, steps, CFG, sampler and scheduler. Values read from the file are labelled as read from the file. Without embedded values, the user may confirm the prepared notebook values, which are then labelled user-confirmed. Otherwise values are labelled unknown. A seed entered in the app is never labelled server-provided. JPEG and WebP carry no metadata this app can read, so they import with unknown values unless the user confirms the handoff; their original bytes are kept. Old images and snapshots stay readable. Whether a real notebook output carries a ComfyUI `prompt` chunk has not been verified with a live file.
+- **Runtime cache.** The notebook stores downloaded models under `/content/ComfyUI` on the Colab runtime, not on Google Drive. The files are reused while the same runtime keeps running. A reset, "Disconnect and delete runtime", or Colab recycling the runtime removes them, and they are downloaded again on the next run. This is read from the notebook source and the Colab FAQ; timings and persistence were not measured. The retired local bridge cache does not apply.
+- The separate **MOSS Hugging Face Spaces** provider (`moss`), Pollinations, FreeLLM (image and prompt improvement), the built-in proxy worker, custom HTTP endpoints, Real-ESRGAN upscaling, PNG metadata and strip-on-export, Library, the scratchpad merge order (`draft -> scratchpad -> style -> payload`), translation, and the draft and per-model settings are unchanged. The MOSS Hugging Face Spaces provider does not use a Colab notebook.
 
 ### 2. Pollinations Direct (`pollinations`)
 
@@ -67,7 +72,7 @@ The active backend is chosen in **Manage Providers** (`ModelManager.vue`) and st
 
 ## 🧰 Key Workspace & Craft Features
 
-- **Sample Images Folder (Image-to-Image / Reference Edits)**: point the app at a folder of reference images and attach them to a generation. Enabled for verified **Pollinations Direct `/v1/images/edits`** models such as **`FLUX.2 Klein 4B`**, and for **`Colab MOSS-Image` (`colab-moss-image`, 1 reference image for Cell 4 Edit)**, with **Rotate (1/img)** and **Pack up to `max_reference_images`** feed modes (explicitly disabled on JANKU). Reference bytes go to the backend (or filename hints to Notebook Handoff) and never into saved snapshots.
+- **Sample Images Folder (Image-to-Image / Reference Edits)**: point the app at a folder of reference images and attach them to a generation. Enabled for verified **Pollinations Direct `/v1/images/edits`** models such as **`FLUX.2 Klein 4B`**, and for **`Colab MOSS-Image` (`colab-moss-image`, 1 reference image for the notebook's `4. MOSS-Image Edit` cell)**, with **Rotate (1/img)** and **Pack up to `max_reference_images`** feed modes (explicitly disabled on JANKU). Reference bytes go to the backend for Pollinations; for MOSS-Image the selected file is uploaded manually through `UPLOAD_SOURCE_IMAGE` in the notebook. Reference bytes never enter saved snapshots.
 - **Persistent Cross-Session Prompt Scratchpad**: context persists across sessions and app restarts in `scratchpadStore.ts`. Create shows only a compact read-only summary chip (an accurate Pos+Neg / Pos / Neg / Off state) whose `Edit` action opens the dedicated `ScratchpadWorkspace.vue`; all editing happens there through `ScratchpadPanel.vue`. Independent enable toggles, Prepend/Append placement, parallel Vietnamese (`vi -> en`) auto-translation, a dual-highlighted Final Prompt / Negative preview (`.highlight` + `.highlight-scratchpad`), and isolated snapshot provenance so `Use as draft` and `Restore all settings` never duplicate scratchpad tokens are unchanged.
 - **On-Demand Saved Prompt Dock & Portable PNG Metadata**: `SavedPromptDock.vue` appears when an image or prompt group is selected, or from the Create top-bar `Saved prompt` toggle. It provides `Copy`, `Use as draft`, `Restore all settings`, and inspection of external PNG/WebP files plus sidecars. Lossless PNG `tEXt` / `iTXt` embedding for `MOSS_*` and `Perchance_*` keys, with optional metadata stripping on export, is unchanged.
 - **Browse Images Workspace & Session Isolation**: startup runs `startFreshCreateSession()` so Create stays uncluttered while history is preserved. The dedicated 3-pane `BrowseImagesView.vue` library offers faceted filters (Session Scope, Provider, Model, Aspect Ratio, Search), a responsive masonry grid, a full-screen Loupe viewer with filmstrip, bulk favorite/delete/clear-prior-sessions actions, and one-click settings restore.
@@ -118,7 +123,7 @@ The authoritative gate results are recorded in the release verification section 
 
 ## 📦 Portable Windows Release
 
-The release is a **portable folder**, not an installer. MSI and NSIS bundling is disabled by default and no installer was built for this task. The declutter build is in `release-portable/perchance-2026-12-03-declutter-1602/` (23 files, 76,283,064 bytes; exe 23,372,800 bytes; SHA256 `3667CFC5F8712F82BA86E449DCE8D3319FBF0A6BE9D8F47CA238436746414C9F`; x86-64-v3 baseline). The folder name is a task label; the executable was rebuilt 2026-12-04 00:45 UTC after the independent QA fixes so that it embeds the final frontend. Its startup was smoke-tested from a path containing spaces at 1280x860 and 1024x720 in light, dark and system themes over CDP; generation, GPU upscaling and operation on another machine were not verified. The earlier `release-portable/perchance-latest-2026-12-03-1715/` (76,281,002 bytes) is preserved. Existing `dist/` and `release-portable/` artifacts are retained, not disposable: do not delete or overwrite them without explicit approval.
+The latest release is the portable folder `release-portable/perchance-2026-12-04-manual-colab-audited/`, not an installer. It uses the x86-64-v3 CPU baseline and contains the app, WebView2-checking launcher and Real-ESRGAN resources; the retired Colab bridge is not included. Startup was smoke-tested from a separate path containing spaces. Live generation, GPU upscaling and operation on another machine were not verified. Earlier release folders remain historical artifacts and may contain the retired bridge; do not delete or overwrite existing releases without approval. See the [release verification record](docs/ui-redesign-plan.md#2026-12-04-audited-manual-colab-release) for the executable hash and checks.
 
 ### Build the executable
 
@@ -143,19 +148,16 @@ Assemble a new, clearly named folder such as `release-portable-v2\`, or a siblin
 
 - `perchance-t2i.exe`
 - `realesrgan\` (the upscaler executable, `models\` weights and its bundled runtime DLLs)
-- `colabimageapi\` (bridge source, requirements and setup helpers such as `setup_venv.bat`)
 - `portable-launcher.ps1` from `scripts/portable-launcher.ps1` (not the legacy root-level copy)
 - the portable `README.md`
 - optionally the whole folder as a ZIP (the 2026-12-03 release was folder-only, no ZIP)
 
-Excluded (never package these): credentials or tokens, user data such as `localStorage` and the image history cache, generated images, downloaded model caches, virtual environments, `.env` files and machine-specific OAuth state.
+Excluded (never package these): credentials or tokens, user data such as `localStorage` and the image history cache, generated images, downloaded model caches, virtual environments, `.env` files and machine-specific OAuth state. The retired `colabimageapi` folder is not needed and must not be added to a new portable folder; the preserved 2026-12-03 folder still contains it as a historical artifact.
 
 ### Prerequisites the folder checks or documents
 
 - Microsoft Edge WebView2 Runtime. A Windows prerequisite, not bundled.
-- Python 3.12 or later, only for the optional Colab bridge.
-- Bridge setup run on the target machine through `colabimageapi\setup_venv.bat`, never a copied `.venv`.
-- Google sign-in through the Colab CLI's normal OAuth flow when prompted.
+- No Python, virtual environment, `colabimageapi` folder or Google sign-in is required. Colab notebooks are opened and run manually in the user's browser.
 
 ### Test the folder
 
@@ -188,7 +190,7 @@ Natively checked, with limits: real WebView2 geometry at 1280x860 and 1024x720 (
 Not verified and not claimed:
 
 - Real Windows DPI scaling, high scaling factors and enlarged system text.
-- Live image generation on each of the four providers, including live Google Colab T4 multi-gigabyte JANKU/MOSS cold/warm weight downloads and GPU swap timings.
+- Live image generation on each of the four providers, including a live manual MOSS-Image or JANKU notebook run, real notebook output metadata, cache timings and persistence, and the JANKU notebook field names.
 - Real-ESRGAN GPU upscaling, on this or any other machine.
 - Portable operation on a different computer (no clean-machine test).
 - Real screen-reader behaviour. ARIA roles, labels and focus order are asserted in tests, which is not a screen-reader run.

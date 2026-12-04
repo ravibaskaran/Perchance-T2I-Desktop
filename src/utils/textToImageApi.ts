@@ -4,6 +4,7 @@ import { useModelsStore, type CustomModel } from '../stores/modelsStore';
 import { mergePromptSegment, useScratchpadStore, type ScratchpadContextInput } from '../stores/scratchpadStore';
 import { resolveStyle } from './styleResolver';
 import { isTauri } from './saveImage';
+import { isColabNotebookModel } from './colabRegistry';
 
 const PROXY_URL = 'https://t2i.manh9011.workers.dev/';
 
@@ -12,10 +13,6 @@ export interface GenerateImageOptions {
     preResolved?: {
         prompt: string;
         negative: string;
-    };
-    colabV2Override?: {
-        modelId: string;
-        params: Record<string, unknown>;
     };
 }
 
@@ -804,6 +801,10 @@ export const generateImage = async (
     config: GeneratorConfig,
     options?: GenerateImageOptions
 ): Promise<Blob> => {
+    if (isColabNotebookModel(config.model)) {
+        throw new Error('Notebook models require the manual browser handoff and cannot use HTTP generation.');
+    }
+
     const resolved = options?.preResolved ?? resolvePromptStrings(config);
     const prompt = resolved.prompt;
     const negative = resolved.negative;
@@ -813,28 +814,6 @@ export const generateImage = async (
     const modelName = modelsStore.getModelName(config.model);
 
     try {
-        if (options?.colabV2Override && customModel) {
-            const url = customModel.url.trim();
-            const headers = parseHeaders(customModel.headers || '', {});
-            if (!Object.keys(headers).some((k) => k.toLowerCase() === 'content-type')) {
-                headers['Content-Type'] = 'application/json';
-            }
-            const body = JSON.stringify({
-                model_id: options.colabV2Override.modelId,
-                params: options.colabV2Override.params,
-            });
-            const res = await performHttpRequest({ url, method: 'POST', headers, body });
-            if (!res.ok) {
-                const msg = extractErrorFromBody(res, customModel.errorField);
-                throw Object.assign(new Error(msg), { httpStatus: res.status });
-            }
-            const parsed = JSON.parse(res.bodyText || '{}');
-            const extracted = extractFieldByPath(parsed, customModel.imageField, ['b64_json', 'data[0].b64_json']);
-            if (typeof extracted !== 'string' || !extracted.trim()) {
-                throw new Error('Colab v2 response did not include an image payload.');
-            }
-            return await resolveImageValueToBlob(extracted);
-        }
         if (customModel) {
             return await generateWithCustomModel(
                 customModel,

@@ -45,15 +45,15 @@ const PROFILES: readonly PromptProfile[] = [
     {
         id: PROFILE_KEYS.colabPepper0,
         kind: 'exact',
-        version: 1,
-        label: 'Colab Diffusers bridge: JANKU v5 + Pepper0',
+        version: 2,
+        label: 'Colab JANKU v5 + Pepper0 notebook (manual, unverified)',
         guidance:
-            'This target is the local Diffusers bridge. The bridge forwards a separate negative prompt field and, with auto trigger on, prepends "pepper0, " itself when the phrase is missing, so do not add that trigger word. This request supplies only the positive draft, so keep the rewrite positive. No emphasis or weight syntax is documented for this path. Describe subject, composition, lighting and rendering style in one readable passage.',
-        source: 'Application source audit',
-        capturedAt: '2026-12-03',
+            'This target is the manual JANKU notebook workflow, not a local server. The app prepares copyable values for fields whose names have not been checked against the notebook, including a separate negative prompt and an auto_trigger flag that may control a "pepper0, " trigger. This request supplies only the positive draft, so keep the rewrite positive. No emphasis or weight syntax is documented for this notebook. Describe subject, composition, lighting and rendering style in one readable passage.',
+        source: 'Application source audit and manual notebook workflow',
+        capturedAt: '2026-12-04',
         evidence: [
-            'colabimageapi/pepper0_colab_api.py: generate() forwards positive_prompt and negative_prompt to the Diffusers pipeline and prepends pepper0 when auto_trigger is on',
-            'src/stores/modelsStore.ts: MODEL_PRESETS colab-pepper0-janku sends positive_prompt, negative_prompt, lora_strength and auto_trigger',
+            'src/utils/colabRegistry.ts: buildJankuBundle prepares positive_prompt, negative_prompt, lora_strength and auto_trigger for the manual notebook, and marks its field names unverified; the retired bridge adapter no longer exists in this repository',
+            'src/stores/modelsStore.ts: MODEL_PRESETS colab-pepper0-janku selects the JANKU browser notebook entry',
         ],
     },
     {
@@ -63,10 +63,10 @@ const PROFILES: readonly PromptProfile[] = [
         label: 'Colab ComfyUI workflow: MOSS-Image (SFT / Base)',
         guidance:
             'This target is MOSS-Image running on Google Colab via ComfyUI (SFT or Base INT8 ConvRot with Qwen3.5 text encoding). It accepts long natural-language descriptions, lighting and camera details, and a separate negative prompt. When performing an Edit workflow, describe only what to change while keeping unchanged scene elements preserved. Do not add SDXL trigger tokens or weighting parentheses.',
-        source: 'Notebook and bridge inspection',
+        source: 'Notebook source (revision 7041db27) and application audit',
         capturedAt: '2026-12-04',
         evidence: [
-            'colabimageapi/moss_colab_adapter.py: build_moss_comfy_workflow uses CLIPTextEncode or TextEncodeMOSSImageEdit with positive and negative inputs',
+            'MOSS notebook revision 7041db27 (user notebook): the Edit cell fixes the sampler to euler and scheduler to normal; CFG is an unbounded number field and SEED 0 means random',
             'src/utils/colabRegistry.ts: colab-moss-image capability descriptor for T2I and single-image Edit',
         ],
     },

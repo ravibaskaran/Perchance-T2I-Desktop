@@ -9,7 +9,6 @@ use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager};
 
-mod colab;
 mod freellm;
 mod moss;
 mod png_meta;
@@ -588,30 +587,16 @@ async fn list_sample_folder_images(
 pub fn run() {
     tauri::Builder::default()
         .manage(moss::MossRuntimeState::default())
-        .manage(colab::ColabProcessState::default())
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_http::init())
         .plugin(tauri_plugin_dialog::init())
-        .on_window_event(|window, event| {
-            if let tauri::WindowEvent::Destroyed = event {
-                window.app_handle().state::<colab::ColabProcessState>().stop_all();
-            }
-        })
         .invoke_handler(tauri::generate_handler![
             run_realesrgan,
             get_realesrgan_gpus,
             custom_http_request,
             read_local_file_base64,
             list_sample_folder_images,
-            colab::colab_default_repo_path,
-            colab::colab_start_server,
-            colab::colab_stop_server,
-            colab::colab_stop_all,
-            colab::colab_running_ports,
-            colab::civitai_token_status,
-            colab::civitai_set_token,
-            colab::civitai_clear_token,
             moss::moss_token_status,
             moss::moss_set_token,
             moss::moss_clear_token,

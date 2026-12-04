@@ -503,11 +503,43 @@ describe('Shell navigation across the four workspaces', () => {
             expect(wrapper.find(`[data-testid="settings-provider-${id}"]`).exists()).toBe(true);
             expect(wrapper.find(`[data-testid="settings-open-${id}"]`).exists()).toBe(true);
         }
+        expect(wrapper.get('[data-testid="settings-provider-colab"]').text()).toContain(
+            'Endpoints & Colab Notebooks'
+        );
 
         await wrapper.get('[data-testid="settings-open-colab"]').trigger('click');
         await flushPromises();
 
         expect(document.body.textContent).toContain('Manage Providers & Models');
         expect(document.body.querySelector('[data-testid="settings-nav-colab"]')?.className).toContain('active');
+        expect(document.body.querySelector('[data-testid="colab-notebooks"]')).not.toBeNull();
+    });
+
+    it('points Storage at the Library and Advanced at the notebook endpoints without bridge diagnostics', async () => {
+        const nav = useNavigationStore();
+        const wrapper = mountApp();
+        await flushPromises();
+
+        await wrapper.get('[data-testid="workspace-settings-btn"]').trigger('click');
+        await flushPromises();
+
+        await wrapper.get('[data-testid="settings-section-storage"]').trigger('click');
+        await flushPromises();
+        const openLibrary = wrapper.get('[data-testid="settings-open-history"]');
+        expect(openLibrary.text()).toBe('Open Library');
+        await openLibrary.trigger('click');
+        expect(nav.workspace).toBe('library');
+
+        await wrapper.get('[data-testid="workspace-settings-btn"]').trigger('click');
+        await flushPromises();
+        await wrapper.get('[data-testid="settings-section-advanced"]').trigger('click');
+        await flushPromises();
+        expect(wrapper.find('[data-testid="settings-open-import"]').exists()).toBe(true);
+        expect(wrapper.find('[data-testid="settings-open-endpoints"]').text()).toContain(
+            'Custom endpoints and Colab notebooks'
+        );
+        expect(wrapper.find('[data-testid="settings-open-diagnostics"]').exists()).toBe(false);
+        expect(wrapper.text()).not.toContain('Bridge diagnostics');
+        expect(wrapper.text()).not.toContain('Colab repo configured');
     });
 });

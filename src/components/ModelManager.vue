@@ -2,18 +2,18 @@
 import { ref, computed, watch } from 'vue';
 import {
     useModelsStore,
-    MODEL_PRESETS,
     COLAB_PEPPER0_MODEL_ID,
     COLAB_MOSS_MODEL_ID,
-    COLAB_PEPPER0_ORIGIN,
-    COLAB_PEPPER0_PORT,
-    getColabOrigin,
-    isColabLocalUrl,
     type CustomModel,
-    type ModelPreset,
     type ResponseOutputType,
 } from '../stores/modelsStore';
-import type { ColabExecutionMode } from '../utils/colabRegistry';
+import {
+    COLAB_JANKU_DISPLAY_NAME,
+    COLAB_JANKU_NOTEBOOK_URL,
+    COLAB_MOSS_DISPLAY_NAME,
+    COLAB_MOSS_NOTEBOOK_URL,
+    isColabNotebookModel,
+} from '../utils/colabRegistry';
 import { useMossStore, type HfSpaceProfileKind } from '../stores/mossStore';
 import { usePollinationsStore } from '../stores/pollinationsStore';
 import { useFreellmStore, DEFAULT_FREELLM_BASE_URL } from '../stores/freellmStore';
@@ -69,9 +69,6 @@ const freellmUrlDraft = ref(freellmStore.baseUrl);
 const freellmLoginEmail = ref('');
 const freellmLoginPassword = ref('');
 const freellmImportDraft = ref('');
-const colabRepoDraft = ref(modelsStore.colabRepoPath);
-const civitaiTokenInput = ref('');
-const colabPreloading = ref(false);
 const spaceUrlDraft = ref(mossStore.spaceBaseUrl);
 const spaceNameDraft = ref(mossStore.activeProfile.name);
 const spaceKindDraft = ref<HfSpaceProfileKind>(mossStore.activeProfile.kind);
@@ -81,7 +78,7 @@ const providerNavItems: Array<{ id: ProviderSettingsSection; label: string; icon
     { id: 'freellm', label: 'FreeLLMAPI', icon: 'pi pi-globe' },
     { id: 'pollinations', label: 'Pollinations', icon: 'pi pi-sparkles' },
     { id: 'moss', label: 'HF Spaces', icon: 'pi pi-cloud' },
-    { id: 'colab', label: 'Local Colab & Endpoints', icon: 'pi pi-server' },
+    { id: 'colab', label: 'Endpoints & Colab Notebooks', icon: 'pi pi-server' },
     { id: 'builtin', label: 'Community Proxy', icon: 'pi pi-box' },
 ];
 
@@ -112,22 +109,16 @@ watch(
         if (isOpen) {
             syncInitialTab();
             syncSpaceDrafts();
-            colabRepoDraft.value = modelsStore.colabRepoPath;
             freellmUrlDraft.value = freellmStore.baseUrl;
             void mossStore.refreshTokenStatus();
             void pollinationsStore.refreshTokenStatus();
             void freellmStore.refreshTokenStatus();
-            void modelsStore.initColabEnvironment().then(() => {
-                if (props.visible) {
-                    colabRepoDraft.value = modelsStore.colabRepoPath;
-                }
-            });
+            void modelsStore.initColabEnvironment();
         } else {
             tokenInput.value = '';
             pollinationsTokenInput.value = '';
             freellmTokenInput.value = '';
             freellmLoginPassword.value = '';
-            civitaiTokenInput.value = '';
         }
     }
 );
@@ -148,8 +139,6 @@ const formatTokenSource = (source: string) => {
             return 'Env: FREELLM_API_KEY';
         case 'env_freellm_key':
             return 'Env: FREELLM_KEY';
-        case 'env_civitai_api_token':
-            return 'Env: CIVITAI_API_TOKEN';
         default:
             return 'Not configured';
     }
@@ -158,7 +147,6 @@ const formatTokenSource = (source: string) => {
 const tokenSourceLabel = computed(() => formatTokenSource(mossStore.tokenStatus.source));
 const pollinationsTokenSourceLabel = computed(() => formatTokenSource(pollinationsStore.tokenStatus.source));
 const freellmTokenSourceLabel = computed(() => formatTokenSource(freellmStore.tokenStatus.source));
-const civitaiTokenSourceLabel = computed(() => formatTokenSource(modelsStore.civitaiTokenStatus.source));
 
 const handleSaveFreellmUrl = () => {
     freellmStore.setBaseUrl(freellmUrlDraft.value);
@@ -245,176 +233,6 @@ const handleImportFreellmCatalog = () => {
             life: 3500,
         });
     }
-};
-
-const colabExecutionModeOptions: Array<{ label: string; value: ColabExecutionMode }> = [
-    { label: 'Free-Tier Browser Notebook', value: 'free_tier_notebook' },
-    { label: 'Paid Compute-Unit Bridge (:2504)', value: 'eligible_bridge' },
-];
-
-const colabServerRows = computed(() => [
-    {
-        id: COLAB_PEPPER0_MODEL_ID,
-        port: COLAB_PEPPER0_PORT,
-        name: 'JANKU v5 + Pepper0 Illustrious',
-        engine: 'Diffusers',
-        url: COLAB_PEPPER0_ORIGIN,
-        active: modelsStore.colabActiveModelId === COLAB_PEPPER0_MODEL_ID,
-        cacheState: modelsStore.colabCacheState[COLAB_PEPPER0_MODEL_ID] || 'unknown',
-    },
-    {
-        id: COLAB_MOSS_MODEL_ID,
-        port: COLAB_PEPPER0_PORT,
-        name: `MOSS-Image (${modelsStore.colabActiveVariant.toUpperCase()})`,
-        engine: 'ComfyUI',
-        url: COLAB_PEPPER0_ORIGIN,
-        active: modelsStore.colabActiveModelId === COLAB_MOSS_MODEL_ID,
-        cacheState: modelsStore.colabCacheState[COLAB_MOSS_MODEL_ID] || 'unknown',
-    },
-]);
-
-const isFreeTierColab = computed(() => modelsStore.colabExecutionMode === 'free_tier_notebook');
-
-const handleSwitchColabAdapter = async (targetModelId: string) => {
-    const res = await modelsStore.switchColabModel(targetModelId, {
-        variant: modelsStore.colabActiveVariant,
-        preload: modelsStore.colabPreloadWeights,
-    });
-    if (res.ok) {
-        generatorStore.config.provider = 'proxy';
-        generatorStore.selectProxyModel(targetModelId);
-    }
-    if (res.conflict) {
-        confirm.require({
-            header: 'User-Owned Colab Session Detected',
-            message: `${res.detail} Switch using that session anyway? Cancelling leaves your browser session untouched.`,
-            icon: 'pi pi-exclamation-triangle',
-            acceptLabel: 'Adopt & Switch',
-            rejectLabel: 'Keep Untouched',
-            accept: async () => {
-                const retry = await modelsStore.switchColabModel(targetModelId, {
-                    variant: modelsStore.colabActiveVariant,
-                    preload: modelsStore.colabPreloadWeights,
-                    allowUserSessionTakeover: true,
-                });
-                if (retry.ok) {
-                    generatorStore.config.provider = 'proxy';
-                    generatorStore.selectProxyModel(targetModelId);
-                }
-                toast.add({
-                    severity: retry.ok ? 'success' : 'error',
-                    summary: retry.ok ? 'Switched Colab Model' : 'Switch Failed',
-                    detail: retry.detail,
-                    life: 3500,
-                });
-            },
-        });
-        return;
-    }
-    toast.add({
-        severity: res.ok ? 'success' : res.policyBlocked ? 'warn' : 'error',
-        summary: res.ok ? 'Colab Model Ready' : res.policyBlocked ? 'Free Tier Handoff Required' : 'Switch Failed',
-        detail: res.detail,
-        life: 3500,
-    });
-};
-
-const handleStartColabServer = async () => {
-    if (isFreeTierColab.value) {
-        toast.add({
-            severity: 'info',
-            summary: 'Free-Tier Notebook Handoff',
-            detail: 'Headless :2504 requires Paid Compute Units. Use Adapter > Select and Prepare Params in Create.',
-            life: 3500,
-        });
-        return;
-    }
-    modelsStore.setColabRepoPath(colabRepoDraft.value);
-    try {
-        const msg = await modelsStore.startColabServer({
-            modelId: modelsStore.colabActiveModelId,
-            variant: modelsStore.colabActiveVariant,
-        });
-        toast.add({ severity: 'success', summary: 'Colab Server Ready', detail: msg, life: 3500 });
-    } catch (e) {
-        toast.add({
-            severity: 'error',
-            summary: 'Start Failed',
-            detail: e instanceof Error ? e.message : String(e),
-            life: 4000,
-        });
-    }
-};
-
-const handleStopColabServer = async () => {
-    await modelsStore.stopColabServer();
-    toast.add({ severity: 'info', summary: 'Stopped', detail: 'Stopped Colab server on :2504.', life: 2500 });
-};
-
-const handlePreloadColabWeights = async () => {
-    if (isFreeTierColab.value) {
-        toast.add({
-            severity: 'info',
-            summary: 'Free-Tier Notebook Handoff',
-            detail: 'Headless weight preloading requires Paid Compute Units.',
-            life: 3000,
-        });
-        return;
-    }
-    modelsStore.setColabRepoPath(colabRepoDraft.value);
-    colabPreloading.value = true;
-    try {
-        const res = await modelsStore.preloadColabWeights();
-        toast.add({
-            severity: res.ok ? 'success' : 'error',
-            summary: res.ok ? 'Weights Preloaded' : 'Preload Failed',
-            detail: res.detail,
-            life: 3500,
-        });
-    } catch (e) {
-        toast.add({
-            severity: 'error',
-            summary: 'Preload Failed',
-            detail: e instanceof Error ? e.message : String(e),
-            life: 3500,
-        });
-    } finally {
-        colabPreloading.value = false;
-    }
-};
-
-const handleSaveCivitaiToken = async () => {
-    const trimmed = civitaiTokenInput.value.trim();
-    if (!trimmed) {
-        toast.add({ severity: 'error', summary: 'Error', detail: 'Enter your Civitai API token first.', life: 2500 });
-        return;
-    }
-    try {
-        const status = await modelsStore.saveCivitaiToken(trimmed);
-        civitaiTokenInput.value = '';
-        toast.add({
-            severity: 'success',
-            summary: 'API Token Saved',
-            detail:
-                status.source === 'credential_manager'
-                    ? 'Stored securely in Windows Credential Manager.'
-                    : 'Stored in local fallback credential file.',
-            life: 2500,
-        });
-    } catch (e) {
-        toast.add({
-            severity: 'error',
-            summary: 'Save Failed',
-            detail: e instanceof Error ? e.message : String(e),
-            life: 3000,
-        });
-    }
-};
-
-const handleClearCivitaiToken = async () => {
-    await modelsStore.clearCivitaiToken();
-    civitaiTokenInput.value = '';
-    toast.add({ severity: 'info', summary: 'Cleared', detail: 'Saved Civitai API token removed.', life: 2000 });
 };
 
 const handleSavePollinationsToken = async () => {
@@ -537,36 +355,6 @@ const handleInspectSpaceApi = async () => {
     }
 };
 
-const handleSaveColabPath = () => {
-    modelsStore.setColabRepoPath(colabRepoDraft.value);
-    colabRepoDraft.value = modelsStore.colabRepoPath;
-    toast.add({ severity: 'success', summary: 'Saved', detail: 'ColabImageAPI folder saved.', life: 2000 });
-};
-
-const handleCheckAllColabHealth = async () => {
-    await modelsStore.checkAllColabHealth();
-};
-
-const getColabHealthTag = (url: string) => {
-    const origin = getColabOrigin(url);
-    if (!origin) return null;
-    return modelsStore.colabHealth[origin] || 'unknown';
-};
-
-const getColabHealthSeverity = (url: string): 'success' | 'warn' | 'danger' | 'secondary' => {
-    switch (getColabHealthTag(url)) {
-        case 'online':
-            return 'success';
-        case 'checking':
-        case 'standby':
-            return 'warn';
-        case 'offline':
-            return 'danger';
-        default:
-            return 'secondary';
-    }
-};
-
 const handleSaveMossToken = async () => {
     const trimmed = tokenInput.value.trim();
     if (!trimmed) {
@@ -636,7 +424,43 @@ const isNewModel = ref(false);
 const payloadTextareaRef = ref<any>(null);
 
 const customModels = computed(() => modelsStore.customModels);
+const endpointModels = computed(() => customModels.value.filter((model) => !isColabNotebookModel(model.id)));
 const builtInModels = computed(() => modelsStore.builtInModels);
+
+const notebookRows = [
+    {
+        key: 'moss',
+        id: COLAB_MOSS_MODEL_ID,
+        name: COLAB_MOSS_DISPLAY_NAME,
+        url: COLAB_MOSS_NOTEBOOK_URL,
+        badge: 'Default',
+        isDefault: true,
+        note: 'Text-to-image and single-image edit.',
+    },
+    {
+        key: 'janku',
+        id: COLAB_PEPPER0_MODEL_ID,
+        name: COLAB_JANKU_DISPLAY_NAME,
+        url: COLAB_JANKU_NOTEBOOK_URL,
+        badge: 'Unverified',
+        isDefault: false,
+        note: 'Its field names were not checked against this notebook.',
+    },
+];
+
+const selectNotebookModel = (modelId: string) => {
+    generatorStore.config.provider = 'proxy';
+    generatorStore.selectProxyModel(modelId);
+    toast.add({
+        severity: 'success',
+        summary: 'Selected',
+        detail: `${modelsStore.getModelName(modelId)} is the active proxy model.`,
+        life: 2000,
+    });
+};
+
+const isActiveNotebookModel = (modelId: string) =>
+    generatorStore.config.provider === 'proxy' && generatorStore.config.model === modelId;
 
 const methodOptions: ('POST' | 'GET')[] = ['POST', 'GET'];
 const responseTypeOptions: { label: string; value: ResponseOutputType }[] = [
@@ -659,15 +483,7 @@ const placeholderTokens = [
 ];
 
 const openAddDialog = () => {
-    const defaultPreset = (
-        MODEL_PRESETS.find((p) => p.id === 'openai-images-preset') ?? MODEL_PRESETS[0]
-    ).model; // OpenAI Image Gen preset as clean starter
-    editingModel.value = {
-        ...defaultPreset,
-        id: undefined,
-        name: '',
-        cfgMultiplier: 1,
-    };
+    editingModel.value = createEmptyEditingModel();
     isNewModel.value = true;
     editDialogVisible.value = true;
 };
@@ -679,15 +495,6 @@ const openEditDialog = (model: CustomModel) => {
     };
     isNewModel.value = false;
     editDialogVisible.value = true;
-};
-
-const applyPreset = (preset: ModelPreset) => {
-    if (!editingModel.value) return;
-    const preservedId = isNewModel.value ? undefined : editingModel.value.id;
-    editingModel.value = {
-        ...preset.model,
-        id: preservedId,
-    };
 };
 
 const insertPlaceholder = (token: string) => {
@@ -846,19 +653,19 @@ const toggleBuiltInModel = (id: string, enabled: boolean) => {
 };
 
 const restoreColabModels = () => {
-    const added = modelsStore.restoreColabPresets();
+    const added = modelsStore.ensureRegisteredColabModels();
     if (added > 0) {
         toast.add({
             severity: 'success',
             summary: 'Restored',
-            detail: 'Restored Colab JANKU v5 + Pepper0 preset',
+            detail: 'Restored the registered notebook models',
             life: 2500,
         });
     } else {
         toast.add({
             severity: 'info',
             summary: 'Already Present',
-            detail: 'Colab JANKU v5 + Pepper0 is already configured',
+            detail: 'Both notebook models are already registered',
             life: 2500,
         });
     }
@@ -1164,146 +971,63 @@ const restoreColabModels = () => {
                     </div>
                 </section>
 
-                <!-- Section: Local ColabImageAPI -->
+                <!-- Section: Endpoints & Colab Notebooks -->
                 <section v-else-if="activeSection === 'colab'" class="moss-settings">
                     <div class="section-header">
-                        <h3>Local ColabImageAPI (:2504)</h3>
+                        <h3>Endpoints &amp; Colab Notebooks</h3>
                         <p class="builtin-intro">
-                            Registered Colab workflows (<code>JANKU v5 + Pepper0</code> and <code>MOSS-Image SFT/Base</code>).
-                            Colab Free Tier defaults to browser Notebook Handoff &amp; PNG Import to comply with Google Colab
-                            terms. Eligible Compute-Unit plans can also run the local bridge on <code>:2504</code> with lazy
-                            NVMe caching (eager preload fallback).
+                            Custom HTTP endpoints and the two Colab notebooks. The notebook runs by hand in your
+                            browser; the app only prepares copyable values and imports the images you download.
                         </p>
                     </div>
 
-                    <div class="form-field">
-                        <label>Colab Execution Policy</label>
-                        <SelectButton :modelValue="modelsStore.colabExecutionMode"
-                            @update:modelValue="(val: ColabExecutionMode) => modelsStore.setColabExecutionMode(val)"
-                            :options="colabExecutionModeOptions" optionLabel="label" optionValue="value"
-                            :allowEmpty="false" size="small" data-testid="colab-execution-mode" />
-                    </div>
-
-                    <div class="form-field">
-                        <label>ColabImageAPI Repository Folder</label>
-                        <div class="moss-inline-row">
-                            <InputText v-model="colabRepoDraft" class="flex-1 mono-input"
-                                placeholder="e.g. e:\tmp\perchance-t2i-desktop-fork\colabimageapi" />
-                            <Button label="Save Folder" size="small" severity="secondary" @click="handleSaveColabPath" />
-                        </div>
-                    </div>
-
-                    <div class="moss-inline-row">
-                        <ToggleSwitch v-model="modelsStore.colabSharedSession" />
-                        <span class="hint">
-                            Reuse one shared Google Colab T4 VM (<code>--session shared-colab-gpu --keep-session</code>)
-                        </span>
-                    </div>
-
-                    <div class="moss-inline-row">
-                        <ToggleSwitch v-model="modelsStore.colabPreloadWeights" />
-                        <span class="hint">
-                            Eager preload weights on startup (fallback; lazy by default)
-                        </span>
-                    </div>
-
-                    <div class="toolbar">
-                        <Button label="Start Server" icon="pi pi-play" size="small"
-                            :disabled="isFreeTierColab || modelsStore.colabStartingAll"
-                            :loading="modelsStore.colabStartingAll"
-                            v-tooltip.top="isFreeTierColab ? 'Disabled on Free-Tier Browser Notebook (use Adapter > Select & Create Prepare Params)' : 'Start Colab :2504 bridge'"
-                            @click="handleStartColabServer" />
-                        <Button label="Stop" icon="pi pi-stop" size="small" severity="danger" outlined
-                            @click="handleStopColabServer" />
-                        <Button label="Check Health" icon="pi pi-heart" size="small" severity="secondary" outlined
-                            @click="handleCheckAllColabHealth" />
-                        <Button label="Preload Weights" icon="pi pi-bolt" size="small" severity="secondary" outlined
-                            :disabled="isFreeTierColab || colabPreloading"
-                            :loading="colabPreloading" @click="handlePreloadColabWeights" />
-                    </div>
-
-                    <DataTable :value="colabServerRows" size="small" data-testid="colab-registry-table">
-                        <Column field="name" header="Model Server" style="min-width: 11rem;" />
-                        <Column field="engine" header="Engine" style="width: 6rem;" />
-                        <Column header="Port" style="width: 5rem;">
-                            <template #body="{ data }">
-                                <code>:{{ data.port }}</code>
-                            </template>
-                        </Column>
-                        <Column header="Health" style="width: 7rem;">
-                            <template #body="{ data }">
-                                <Tag :value="getColabHealthTag(data.url) || 'unknown'"
-                                    :severity="getColabHealthSeverity(data.url)" />
-                            </template>
-                        </Column>
-                        <Column header="Session Mode" style="width: 7rem;">
-                            <template #body>
-                                <span>{{ modelsStore.colabSharedSession ? 'Shared VM' : 'Isolated VM' }}</span>
-                            </template>
-                        </Column>
-                        <Column header="Cache" style="width: 6rem;">
-                            <template #body="{ data }">
-                                <Tag :value="data.cacheState"
-                                    :severity="data.cacheState === 'warm' ? 'success' : 'secondary'" />
-                            </template>
-                        </Column>
-                        <Column header="Adapter" style="width: 7.5rem;">
-                            <template #body="{ data }">
-                                <Tag v-if="data.active" value="Active" severity="success" />
-                                <Button v-else label="Select" size="small" severity="secondary" text
-                                    :disabled="modelsStore.colabSwitchInFlight"
-                                    @click="handleSwitchColabAdapter(data.id)" />
-                            </template>
-                        </Column>
-                    </DataTable>
-
-                    <div v-if="Object.keys(modelsStore.colabLogs).length > 0" class="colab-tail-box">
-                        <div v-for="(line, port) in modelsStore.colabLogs" :key="port" class="hint mono-input">
-                            [:{{ port }}] {{ line }}
-                        </div>
-                    </div>
-                    <small class="hint" v-if="modelsStore.colabStatusDetail">
-                        {{ modelsStore.colabStatusDetail }}
-                    </small>
-
-                    <div class="section-divider"></div>
-
-                    <div class="form-field">
-                        <div class="label-with-tools">
-                            <label>Civitai API Token (<code>CIVITAI_API_TOKEN</code>)</label>
-                            <Tag :value="civitaiTokenSourceLabel"
-                                :severity="modelsStore.civitaiTokenStatus.configured ? 'success' : 'warn'"
-                                data-testid="civitai-token-status" />
-                        </div>
-                        <div class="moss-inline-row">
-                            <InputText v-model="civitaiTokenInput" type="password" autocomplete="off"
-                                class="flex-1 mono-input" data-testid="civitai-token-input"
-                                placeholder="Paste Civitai API token (optional if CIVITAI_API_TOKEN env is set)" />
-                            <Button label="Save Key" icon="pi pi-key" size="small" @click="handleSaveCivitaiToken" />
-                            <Button label="Clear" icon="pi pi-trash" size="small" severity="danger" outlined
-                                :disabled="!modelsStore.civitaiTokenStatus.configured"
-                                @click="handleClearCivitaiToken" />
-                        </div>
-                        <small class="hint">
-                            Headless Colab (<code>google-colab-cli</code>) cannot read browser
-                            <code>google.colab.userdata</code> secrets directly, so the token is passed ephemerally from
-                            Windows Credential Manager and cleared after LoRA verification.
-                        </small>
+                    <div class="notebook-group" data-testid="colab-notebooks">
+                        <div class="subsection-heading">Colab notebooks</div>
+                        <ul class="notebook-list">
+                            <li v-for="row in notebookRows" :key="row.id" class="notebook-row"
+                                :data-testid="`colab-notebook-${row.key}`">
+                                <div class="notebook-text">
+                                    <div class="notebook-title">
+                                        <span class="model-name-cell">{{ row.name }}</span>
+                                        <Tag :value="row.badge" :severity="row.isDefault ? 'success' : 'warn'"
+                                            class="mini-tag" />
+                                    </div>
+                                    <span class="notebook-note">{{ row.note }}</span>
+                                </div>
+                                <div class="notebook-actions">
+                                    <Button :label="isActiveNotebookModel(row.id) ? 'Selected' : 'Select'"
+                                        :aria-label="`${isActiveNotebookModel(row.id) ? 'Selected' : 'Select'} ${row.name}`"
+                                        :aria-pressed="isActiveNotebookModel(row.id)"
+                                        size="small" severity="secondary" outlined
+                                        :data-testid="`colab-notebook-select-${row.key}`"
+                                        @click="selectNotebookModel(row.id)" />
+                                    <a class="notebook-link" :href="row.url" target="_blank" rel="noopener noreferrer"
+                                        :aria-label="`Open ${row.name} notebook`"
+                                        :data-testid="`colab-notebook-open-${row.key}`">Open notebook</a>
+                                </div>
+                            </li>
+                        </ul>
+                        <p class="hint">
+                            The notebook runs manually in the browser. The app prepares values and imports images; it
+                            never starts or controls Colab.
+                        </p>
                     </div>
 
                     <div class="section-divider"></div>
                     <div class="custom-endpoints-subsection">
-                        <div class="subsection-heading">Custom HTTP endpoints (ColabImageAPI presets &amp; REST APIs)</div>
+                        <div class="subsection-heading">Custom HTTP endpoints</div>
                         <div class="toolbar">
                             <Button label="New Model" icon="pi pi-plus" size="small" @click="openAddDialog" />
-                            <Button label="Restore Colab Preset" icon="pi pi-refresh" size="small" severity="secondary"
-                                outlined @click="restoreColabModels" />
+                            <Button label="Restore notebook models" icon="pi pi-refresh" size="small"
+                                severity="secondary" outlined data-testid="restore-notebook-models"
+                                @click="restoreColabModels" />
                         </div>
 
-                        <DataTable :value="customModels" size="small" v-if="customModels.length > 0" scrollable>
+                        <DataTable :value="endpointModels" size="small" v-if="endpointModels.length > 0" scrollable>
                             <Column header="Active" style="width: 4.5rem;">
                                 <template #body="{ data }">
                                     <ToggleSwitch :modelValue="data.enabled"
+                                        :aria-label="`Enable ${data.name}`"
                                         @update:modelValue="(val: boolean) => toggleCustomModel(data, val)" />
                                 </template>
                             </Column>
@@ -1316,10 +1040,6 @@ const restoreColabModels = () => {
                                 <template #body="{ data }">
                                     <div class="endpoint-cell">
                                         <Tag :value="data.method" severity="info" class="mini-tag" />
-                                        <Tag v-if="isColabLocalUrl(data.url)"
-                                            :value="getColabHealthTag(data.url) || 'local'"
-                                            :severity="getColabHealthSeverity(data.url)"
-                                            class="mini-tag" />
                                         <span class="url-text" :title="data.url">{{ data.url }}</span>
                                     </div>
                                 </template>
@@ -1336,10 +1056,13 @@ const restoreColabModels = () => {
                                 <template #body="{ data }">
                                     <div class="action-buttons">
                                         <Button icon="pi pi-copy" size="small" severity="secondary" text
+                                            :aria-label="`Duplicate ${data.name}`"
                                             @click="duplicateModel(data)" v-tooltip.top="'Duplicate'" />
                                         <Button icon="pi pi-pencil" size="small" severity="secondary" text
+                                            :aria-label="`Edit ${data.name}`"
                                             @click="openEditDialog(data)" v-tooltip.top="'Edit'" />
                                         <Button icon="pi pi-trash" size="small" severity="danger" text
+                                            :aria-label="`Delete ${data.name}`"
                                             @click="deleteModel(data)" v-tooltip.top="'Delete'" />
                                     </div>
                                 </template>
@@ -1348,7 +1071,7 @@ const restoreColabModels = () => {
 
                         <div v-else class="empty-state">
                             <i class="pi pi-server"></i>
-                            <p>No custom models yet. Create one or restore the Colab JANKU v5 + Pepper0 preset.</p>
+                            <p>No custom endpoints yet. Create one, or restore the notebook models.</p>
                         </div>
                     </div>
                 </section>
@@ -1403,18 +1126,11 @@ const restoreColabModels = () => {
     <Dialog v-model:visible="editDialogVisible" :header="isNewModel ? 'New Custom Model' : 'Edit Custom Model'" modal
         maximizable class="model-edit-dialog">
         <div class="edit-form">
-            <div class="form-field">
-                <label>Quick Presets (ColabImageAPI &amp; OpenAI Compatible)</label>
-                <div class="preset-chips">
-                    <Button v-for="preset in MODEL_PRESETS" :key="preset.id" :label="preset.label" size="small"
-                        severity="secondary" outlined class="preset-btn" @click="applyPreset(preset)" />
-                </div>
-            </div>
-
             <div class="form-row">
                 <div class="form-field flex-1">
-                    <label>Model Name</label>
-                    <InputText v-model="editingModel.name" fluid placeholder="e.g. Colab JANKU v5 + Pepper0" />
+                    <label for="customModelName">Model Name</label>
+                    <InputText id="customModelName" v-model="editingModel.name" fluid
+                        placeholder="e.g. My image endpoint" data-testid="custom-model-name" />
                 </div>
                 <div class="form-field cfg-mult-field">
                     <label>CFG Multiplier</label>
@@ -1433,25 +1149,25 @@ const restoreColabModels = () => {
 
             <div class="form-row">
                 <div class="form-field method-field">
-                    <label>Method</label>
-                    <Select v-model="editingModel.method" :options="methodOptions" fluid />
+                    <label for="customModelMethod">Method</label>
+                    <Select inputId="customModelMethod" v-model="editingModel.method" :options="methodOptions" fluid />
                 </div>
                 <div class="form-field flex-1">
-                    <label>Endpoint URL</label>
-                    <InputText v-model="editingModel.url" fluid
-                        placeholder="http://127.0.0.1:2504/api/generate or /v1/images/generations" />
+                    <label for="customModelUrl">Endpoint URL</label>
+                    <InputText id="customModelUrl" v-model="editingModel.url" fluid
+                        placeholder="https://example.com/v1/images/generations" data-testid="custom-model-url" />
                 </div>
             </div>
 
             <div class="form-field">
-                <label>HTTP Headers (JSON object or Key: Value lines)</label>
-                <Textarea v-model="editingModel.headers" rows="3" fluid class="mono-input"
+                <label for="customModelHeaders">HTTP Headers (JSON object or Key: Value lines)</label>
+                <Textarea id="customModelHeaders" v-model="editingModel.headers" rows="3" fluid class="mono-input"
                     placeholder='{"Content-Type": "application/json", "Authorization": "Bearer ..."}' />
             </div>
 
             <div class="form-field">
                 <div class="label-with-tools">
-                    <label>Request Payload Template (JSON)</label>
+                    <label for="customModelPayload">Request Payload Template (JSON)</label>
                     <div class="token-list">
                         <span v-for="token in placeholderTokens" :key="token" class="token-chip"
                             @click="insertPlaceholder(token)" title="Click to insert into payload">
@@ -1459,8 +1175,9 @@ const restoreColabModels = () => {
                         </span>
                     </div>
                 </div>
-                <Textarea ref="payloadTextareaRef" v-model="editingModel.payload" rows="7" fluid class="mono-input"
-                    :disabled="editingModel.method === 'GET'"
+                <Textarea id="customModelPayload" ref="payloadTextareaRef" v-model="editingModel.payload" rows="7"
+                    fluid class="mono-input" :disabled="editingModel.method === 'GET'"
+                    data-testid="custom-model-payload"
                     placeholder='{"positive_prompt": "{prompt}", "negative_prompt": "{negative}", "steps": {steps}, "cfg": {cfg}, "seed": {seed}, "lora_strength": {lora_strength}, "auto_trigger": {auto_trigger}}' />
                 <small class="hint">
                     Supported variables: {prompt}, {negative}, {cfg}, {steps}, {seed}, {lora_strength}, {auto_trigger},
@@ -1491,7 +1208,7 @@ const restoreColabModels = () => {
 
         <template #footer>
             <Button label="Cancel" severity="secondary" @click="editDialogVisible = false" />
-            <Button label="Save" icon="pi pi-check" @click="saveModel" />
+            <Button label="Save" icon="pi pi-check" data-testid="custom-model-save" @click="saveModel" />
         </template>
     </Dialog>
 </template>
@@ -1623,16 +1340,6 @@ const restoreColabModels = () => {
     color: var(--p-surface-400);
 }
 
-.preset-chips {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.4rem;
-}
-
-.preset-btn {
-    font-size: 0.75rem !important;
-    padding: 0.25rem 0.55rem !important;
-}
 
 .label-with-tools {
     display: flex;
@@ -1753,12 +1460,6 @@ const restoreColabModels = () => {
     margin: 0.15rem 0;
 }
 
-.colab-tail-box {
-    padding: 0.55rem 0.7rem;
-    border-radius: 6px;
-    background: var(--app-panel);
-    border: 1px solid var(--app-border);
-}
 
 .custom-endpoints-subsection {
     display: flex;
@@ -1774,5 +1475,81 @@ const restoreColabModels = () => {
 
 .custom-endpoints-subsection .empty-state {
     padding: 0.75rem;
+}
+
+.notebook-group {
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+}
+
+.notebook-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    border: 1px solid var(--app-border);
+    border-radius: 8px;
+    background: var(--app-card);
+    overflow: hidden;
+}
+
+.notebook-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0.55rem 0.7rem;
+    border-bottom: 1px solid var(--app-border);
+    min-width: 0;
+}
+
+.notebook-row:last-child {
+    border-bottom: none;
+}
+
+.notebook-text {
+    display: flex;
+    flex-direction: column;
+    gap: 0.12rem;
+    min-width: 0;
+}
+
+.notebook-title {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+}
+
+.notebook-note {
+    font-size: 0.72rem;
+    line-height: 1.4;
+    color: var(--app-text-muted);
+}
+
+.notebook-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    flex-shrink: 0;
+}
+
+.notebook-link {
+    font-size: 0.74rem;
+    font-weight: 600;
+    color: var(--app-accent);
+    text-decoration: none;
+}
+
+.notebook-link:hover {
+    text-decoration: underline;
+    text-underline-offset: 2px;
+}
+
+.notebook-link:focus-visible {
+    outline: 2px solid var(--app-selected-border);
+    outline-offset: 2px;
 }
 </style>

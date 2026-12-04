@@ -2,6 +2,8 @@
 
 **Redesign note:** This is a historical/current-system review, not the proposed redesign. See [UI redesign architecture](docs/ui-redesign-architecture.md) and [design](DESIGN.md) for planned changes and their implementation status.
 
+**Retirement note (2026-12-04):** the desktop-controlled Colab bridge, `src-tauri/src/colab.rs`, the Civitai token specification and the `colabimageapi` tree were retired. Sections below that describe them are historical and no longer describe the shipped app.
+
 **Scope:** `ravibaskaran/Perchance-T2I-Desktop`, forked from `manh9011/Perchance-T2I-Desktop` and cloned at `E:\tmp\perchance-t2i-desktop-fork`. Sections 1 to 4 are the read-only baseline audit taken at the fork point (upstream code, zero feature edits). Section 5 documents the implemented fork architecture as of `v2.0.2` (2026) and supersedes the planned extension points listed in Section 3.
 
 ## 1. High-Level Architecture
@@ -211,7 +213,9 @@ Design reference: `docs/scratchpad-design.md`.
 
 ---
 
-## 6. Implemented Diffusers Colab Bridge (`colabimageapi/pepper0_colab_api.py`)
+## 6. Historical Diffusers Colab Bridge (retired 2026-12-04)
+
+This section is a historical record. The desktop-controlled bridge and its Civitai token controls were retired on 2026-12-04; use the current manual notebook workflow in `README.md` instead.
 
 Design & implementation record: [`docs/pepper0-colab-plan.md`](docs/pepper0-colab-plan.md).
 

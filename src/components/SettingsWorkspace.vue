@@ -3,7 +3,6 @@ import { computed, ref } from 'vue';
 import ModelManager, { type ProviderSettingsSection } from './ModelManager.vue';
 import { useGeneratorStore } from '../stores/generatorStore';
 import { useThemeStore, type ThemePreference } from '../stores/themeStore';
-import { useModelsStore } from '../stores/modelsStore';
 import { useFreellmStore } from '../stores/freellmStore';
 import { usePollinationsStore } from '../stores/pollinationsStore';
 import { useMossStore } from '../stores/mossStore';
@@ -13,7 +12,6 @@ type SettingsSection = 'connections' | 'generation' | 'appearance' | 'storage' |
 
 const store = useGeneratorStore();
 const themeStore = useThemeStore();
-const modelsStore = useModelsStore();
 const freellmStore = useFreellmStore();
 const pollinationsStore = usePollinationsStore();
 const mossStore = useMossStore();
@@ -55,8 +53,8 @@ const providerRows: ProviderRow[] = [
     },
     {
         id: 'colab',
-        name: 'Local Colab & Endpoints',
-        detail: 'Diffusers Colab bridge, endpoint editor, model sync and bridge diagnostics.',
+        name: 'Endpoints & Colab Notebooks',
+        detail: 'Custom HTTP endpoints and the two manual browser notebooks.',
         tokenKey: null,
         testId: 'settings-open-colab',
     },
@@ -144,6 +142,7 @@ const storageSummary = computed(() => ({
 }));
 
 const openCreate = () => nav.setWorkspace('create');
+const openLibrary = () => nav.setWorkspace('library');
 
 const onImprovementTextModelChange = (event: Event) => {
     const target = event.target as HTMLInputElement | null;
@@ -171,7 +170,7 @@ const onImprovementTextModelChange = (event: Event) => {
                     <header class="pane-head">
                         <h1>Connections</h1>
                         <p class="pane-sub">
-                            Every provider, endpoint, model sync and bridge control stays in the provider settings
+                            Every provider, endpoint, model sync and notebook control stays in the provider settings
                             dialog. Keys are stored in Windows Credential Manager and are never shown here.
                         </p>
                     </header>
@@ -311,12 +310,12 @@ const onImprovementTextModelChange = (event: Event) => {
                         </div>
                     </dl>
                     <p class="pane-note">
-                        Clearing prior sessions is a confirmed action in the Create history panel. Export and metadata
-                        options live on each image in Create and Library.
+                        Clearing prior sessions is a confirmed action in the Library workspace. Browse and inspect
+                        cached images in the Library workspace.
                     </p>
-                    <button type="button" class="act-btn" data-testid="settings-open-history" @click="openCreate">
-                        <i class="pi pi-history" aria-hidden="true"></i>
-                        Open Create history
+                    <button type="button" class="act-btn" data-testid="settings-open-history" @click="openLibrary">
+                        <i class="pi pi-images" aria-hidden="true"></i>
+                        Open Library
                     </button>
                 </template>
 
@@ -324,15 +323,15 @@ const onImprovementTextModelChange = (event: Event) => {
                     <header class="pane-head">
                         <h1>Advanced</h1>
                         <p class="pane-sub">
-                            Diagnostics and maintenance remain inside provider settings rather than a second set of
-                            controls here.
+                            Provider settings and maintenance remain inside the provider settings dialog rather than a
+                            second set of controls here.
                         </p>
                     </header>
                     <div class="pane-actions">
-                        <button type="button" class="act-btn" data-testid="settings-open-diagnostics"
+                        <button type="button" class="act-btn" data-testid="settings-open-endpoints"
                             @click="openProviderSettings('colab')">
                             <i class="pi pi-server" aria-hidden="true"></i>
-                            Bridge diagnostics and endpoints
+                            Custom endpoints and Colab notebooks
                         </button>
                         <button type="button" class="act-btn" data-testid="settings-open-import"
                             @click="openProviderSettings('freellm')">
@@ -344,10 +343,6 @@ const onImprovementTextModelChange = (event: Event) => {
                         <div class="summary-item">
                             <dt>Credential store</dt>
                             <dd>Windows Credential Manager</dd>
-                        </div>
-                        <div class="summary-item">
-                            <dt>Provider settings</dt>
-                            <dd>{{ modelsStore.colabRepoPath ? 'Colab repo configured' : 'No Colab repo path saved' }}</dd>
                         </div>
                     </dl>
                     <p class="pane-note">

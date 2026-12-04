@@ -126,6 +126,32 @@ const getAspectKind = (width: number, height: number): Exclude<BrowseAspect, 'al
     return width > height ? 'landscape' : 'portrait';
 };
 
+/** Import provenance only; older images without it return an empty label and render as before. */
+const provenanceLabel = (record: InspectedRecord): string => {
+    switch (record.provenance) {
+        case 'embedded':
+            return 'Imported: values read from the file';
+        case 'user_confirmed':
+            return 'Imported: values you confirmed';
+        case 'unknown':
+            return 'Imported: values unknown';
+        default:
+            return '';
+    }
+};
+
+const seedSourceLabel = (record: InspectedRecord): string => {
+    if (!record.provenance) return '';
+    switch (record.seedSource) {
+        case 'embedded':
+            return 'read from the file';
+        case 'user_confirmed':
+            return 'you confirmed';
+        default:
+            return 'unknown';
+    }
+};
+
 const allRecords = computed<BrowseRecord[]>(() => {
     const out: BrowseRecord[] = [];
     for (const group of store.promptGroups) {
@@ -967,6 +993,10 @@ onBeforeUnmount(() => {
                                 <dt>Provider</dt>
                                 <dd>{{ activeRecord.inspected.providerLabel }}</dd>
                             </div>
+                            <div v-if="provenanceLabel(activeRecord.inspected)">
+                                <dt>Values</dt>
+                                <dd data-testid="browse-import-provenance">{{ provenanceLabel(activeRecord.inspected) }}</dd>
+                            </div>
                             <div>
                                 <dt>Style</dt>
                                 <dd>{{ activeRecord.inspected.artStyle || 'No Style' }}</dd>
@@ -988,7 +1018,11 @@ onBeforeUnmount(() => {
                             <div class="seed-row">
                                 <div>
                                     <dt>Seed</dt>
-                                    <dd>{{ activeRecord.image.seed }}</dd>
+                                    <dd>
+                                        {{ activeRecord.image.seed }}
+                                        <span v-if="seedSourceLabel(activeRecord.inspected)"
+                                            class="seed-source">({{ seedSourceLabel(activeRecord.inspected) }})</span>
+                                    </dd>
                                 </div>
                                 <button type="button" class="mini-btn"
                                     @click="handleCopyText(String(activeRecord.image.seed), 'Seed')">
@@ -2019,6 +2053,11 @@ onBeforeUnmount(() => {
 .meta-grid dt {
     font-size: 0.65rem;
     color: var(--app-text-muted);
+}
+
+.seed-source {
+    font-size: 0.66rem;
+    color: var(--app-text-subtle);
 }
 
 .meta-grid dd {

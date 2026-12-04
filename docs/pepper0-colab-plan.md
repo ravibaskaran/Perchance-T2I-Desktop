@@ -1,5 +1,7 @@
 # Pepper0 Colab Replacement Plan (`JANKU v5` + `Pepper0 Illustrious v1.1`)
 
+> **Status: retired on 2026-12-04.** Desktop-controlled Colab execution was removed from the app. [Google's Colab FAQ](https://research.google.com/colaboratory/faq.html#resource-limits) disallows remote control and bypassing the notebook UI on managed runtimes running free of charge without a positive compute-unit balance. The bridge, the Colab Tauri commands, the Civitai token controls and the related Settings surfaces were retired. This document is kept as a historical record: its instructions are not current and do not authorize rebuilding the bridge.
+
 **Historical design and implementation record.** Phases 1 to 3 are recorded as implemented and verified at the time this document was written. The plan below is not a current task list. Its dual-target installer instruction in Section 4 is superseded by the portable-folder-only release policy.
 Source Notebook: `pepper0-prod.ipynb` ([gist `6767992f1ff9212c8993abd62e3becd9`](https://gist.github.com/ravibaskaran/6767992f1ff9212c8993abd62e3becd9))
 Scope: Single repository `E:\tmp\perchance-t2i-desktop-fork` (`ravibaskaran/Perchance-T2I-Desktop`)

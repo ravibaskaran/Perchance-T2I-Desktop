@@ -1,21 +1,16 @@
 <script setup lang="ts">
 import { ref, computed, watch, onMounted } from 'vue';
-import { invoke } from '@tauri-apps/api/core';
 import { getModelSampleImageCapability, useGeneratorStore } from '../stores/generatorStore';
 import {
     useModelsStore,
     COLAB_PEPPER0_MODEL_ID,
     COLAB_MOSS_MODEL_ID,
-    COLAB_PEPPER0_PORT,
-    getColabOrigin,
-    getColabPortForUrl,
-    isColabLocalUrl,
 } from '../stores/modelsStore';
 import {
     MOSS_COLAB_SAMPLERS,
     MOSS_COLAB_SCHEDULERS,
     COLAB_MOSS_DEFAULT_EDIT_LORA,
-    isRegisteredColabModelId,
+    isColabNotebookModel,
     normalizeMossLoraFilename,
     type ColabMossSampler,
     type ColabMossScheduler,
@@ -49,6 +44,7 @@ import { useToast } from 'primevue/usetoast';
 import StyleManager from './StyleManager.vue';
 import ImprovePromptHost from './ImprovePromptHost.vue';
 import ModelManager, { type ProviderSettingsSection } from './ModelManager.vue';
+import ColabNotebookPanel from './ColabNotebookPanel.vue';
 import StylePicker from './StylePicker.vue';
 import Popover from 'primevue/popover';
 
@@ -165,8 +161,6 @@ const openActiveProviderSettings = () => {
         openModelManager('pollinations');
     } else if (isFreellmProvider.value) {
         openModelManager('freellm');
-    } else if (selectedColabOrigin.value) {
-        openModelManager('colab');
     } else if (selectedCustomModel.value) {
         openModelManager('colab');
     } else {
@@ -189,8 +183,6 @@ const mossSeedValue = computed({
 });
 
 const selectedCustomModel = computed(() => modelsStore.getCustomModelById(store.config.model));
-const selectedColabOrigin = computed(() => getColabOrigin(selectedCustomModel.value?.url));
-const selectedColabPort = computed(() => getColabPortForUrl(selectedCustomModel.value?.url));
 const isColabMoss = computed(
     () =>
         !isMossProvider.value &&
@@ -204,12 +196,29 @@ const isColabPepper0 = computed(
         !isPollinationsProvider.value &&
         !isFreellmProvider.value &&
         !isColabMoss.value &&
-        (store.config.model === COLAB_PEPPER0_MODEL_ID || selectedColabPort.value === COLAB_PEPPER0_PORT)
+        store.config.model === COLAB_PEPPER0_MODEL_ID
 );
 const isAnyColabModel = computed(() => isColabPepper0.value || isColabMoss.value);
-const isColabFreeTierMode = computed(
-    () => isAnyColabModel.value && modelsStore.colabExecutionMode === 'free_tier_notebook'
+const isNotebookProxyModel = computed(
+    () => !isMossProvider.value && !isPollinationsProvider.value && !isFreellmProvider.value
+        && isColabNotebookModel(store.config.model)
 );
+const colabPanelRef = ref<{ reveal: () => Promise<void> } | null>(null);
+
+const proxyEndpointHint = computed(() => {
+    if (isNotebookProxyModel.value) {
+        return 'Manual browser notebook, no endpoint connection';
+    }
+    const custom = selectedCustomModel.value;
+    if (custom) {
+        try {
+            return `Custom HTTP endpoint (${new URL(custom.url).host})`;
+        } catch {
+            return 'Custom HTTP endpoint (check the URL in Endpoints & Colab Notebooks)';
+        }
+    }
+    return 'Community Proxy (t2i.manh9011.workers.dev · Pollinations/CF AI, not perchance.org)';
+});
 
 const ensurePepper0FieldsInitialized = () => {
     if (store.config.steps === undefined) store.config.steps = 30;
@@ -230,9 +239,6 @@ const ensureMossColabFieldsInitialized = () => {
 const onProxyModelChange = (event: { value?: string }) => {
     const nextModel = event?.value ?? store.config.model;
     store.selectProxyModel(nextModel);
-    if (isRegisteredColabModelId(nextModel) && modelsStore.colabExecutionMode === 'free_tier_notebook') {
-        modelsStore.colabActiveModelId = nextModel;
-    }
 };
 
 const pepper0Steps = computed({
@@ -326,160 +332,6 @@ watch(
     { immediate: true }
 );
 
-const selectedColabHealth = computed(() => {
-    const origin = selectedColabOrigin.value;
-    return origin ? (modelsStore.colabHealth[origin] || 'unknown') : 'unknown';
-});
-const anyColabActive = computed(() =>
-    modelsStore.colabStartingAll
-    || modelsStore.colabManagedPorts.length > 0
-    || Object.values(modelsStore.colabHealth).some((s) => s === 'online' || s === 'checking' || s === 'standby')
-);
-
-const colabStatusSeverity = computed(() => {
-    switch (selectedColabHealth.value) {
-        case 'online':
-            return 'success';
-        case 'checking':
-        case 'standby':
-            return 'warn';
-        case 'offline':
-            return 'danger';
-        default:
-            return 'secondary';
-    }
-});
-
-const checkSelectedColabHealth = async () => {
-    await modelsStore.checkAllColabHealth();
-};
-
-const startColab = async () => {
-    if (isColabFreeTierMode.value) {
-        toast.add({
-            severity: 'info',
-            summary: 'Free-Tier Notebook Handoff',
-            detail: 'Colab Free Tier runs manually in your browser notebook (use Prepare Params & Import PNG).',
-            life: 3500,
-        });
-        return;
-    }
-    try {
-        if (!modelsStore.colabRepoPath.trim() && isTauri()) {
-            await modelsStore.initColabEnvironment();
-        }
-        const targetId = isRegisteredColabModelId(store.config.model)
-            ? store.config.model
-            : modelsStore.colabActiveModelId;
-        const msg = await modelsStore.startColabServer({
-            modelId: targetId,
-            variant: store.config.mossVariant,
-        });
-        toast.add({ severity: 'success', summary: 'Colab Ready', detail: msg, life: 3500 });
-    } catch (e) {
-        toast.add({
-            severity: 'error',
-            summary: 'Start Failed',
-            detail: e instanceof Error ? e.message : String(e),
-            life: 3500,
-        });
-    }
-};
-
-const stopColab = async () => {
-    await modelsStore.stopColabServer();
-    toast.add({ severity: 'info', summary: 'Stopped', detail: 'Stopped Colab server on :2504.', life: 2500 });
-};
-
-const proxyEndpointHint = computed(() => {
-    const custom = selectedCustomModel.value;
-    if (custom) {
-        try {
-            return `Custom HTTP endpoint (${new URL(custom.url).host})`;
-        } catch {
-            return 'Custom HTTP endpoint';
-        }
-    }
-    return 'Community Proxy (t2i.manh9011.workers.dev · Pollinations/CF AI, not perchance.org)';
-});
-
-const prepareHandoffAndCopy = async (copy = true) => {
-    try {
-        const bundle = await store.prepareColabHandoff();
-        if (copy && typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-            await navigator.clipboard.writeText(bundle.parametersText);
-            toast.add({
-                severity: 'success',
-                summary: 'Notebook Params Copied',
-                detail: `Copied ${bundle.displayName} form parameters for Colab.`,
-                life: 3000,
-            });
-        }
-    } catch (e) {
-        toast.add({
-            severity: 'error',
-            summary: 'Handoff Failed',
-            detail: e instanceof Error ? e.message : String(e),
-            life: 3500,
-        });
-    }
-};
-
-const handleImportColabPng = async () => {
-    if (isTauri()) {
-        try {
-            const { open } = await import('@tauri-apps/plugin-dialog');
-            const selected = await open({
-                multiple: true,
-                title: 'Import Colab Generated Image(s)',
-                filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp'] }],
-            });
-            const paths = Array.isArray(selected) ? selected : selected ? [selected] : [];
-            if (paths.length === 0) return;
-            const entries: Array<{ fileName: string; mimeType: string; bytes: Uint8Array }> = [];
-            for (const filePath of paths) {
-                const b64 = await invoke<string>('read_local_file_base64', { path: filePath });
-                const bin = atob(b64);
-                const bytes = new Uint8Array(bin.length);
-                for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
-                const ext = filePath.split('.').pop()?.toLowerCase();
-                const mimeType = ext === 'webp' ? 'image/webp' : ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg' : 'image/png';
-                const fileName = filePath.split(/[\\/]/).pop() || 'colab_output.png';
-                entries.push({ fileName, mimeType, bytes });
-            }
-            const count = await store.importColabImages(entries);
-            toast.add({ severity: 'success', summary: 'Imported', detail: `Added ${count} Colab image(s) to Library.`, life: 3000 });
-            return;
-        } catch (e) {
-            toast.add({
-                severity: 'error',
-                summary: 'Import Failed',
-                detail: e instanceof Error ? e.message : String(e),
-                life: 3500,
-            });
-            return;
-        }
-    }
-    const input = document.createElement('input');
-    input.type = 'file';
-    input.accept = 'image/png,image/jpeg,image/webp';
-    input.multiple = true;
-    input.onchange = async () => {
-        const files = Array.from(input.files || []);
-        if (!files.length) return;
-        const entries = await Promise.all(
-            files.map(async (f) => ({
-                fileName: f.name,
-                mimeType: f.type || 'image/png',
-                bytes: new Uint8Array(await f.arrayBuffer()),
-            }))
-        );
-        const count = await store.importColabImages(entries);
-        toast.add({ severity: 'success', summary: 'Imported', detail: `Added ${count} Colab image(s) to Library.`, life: 3000 });
-    };
-    input.click();
-};
-
 const modelOptions = computed(() => modelsStore.availableModels.map(m => ({
     label: m.name,
     value: m.id,
@@ -490,7 +342,7 @@ const modelOptions = computed(() => modelsStore.availableModels.map(m => ({
     supportsImageInput: m.id === COLAB_MOSS_MODEL_ID,
 })));
 
-// Sample images are only offered for verified image-input models (MiniMax H3 bridge, Pollinations edits).
+// Sample images are only offered for verified image-input models (MOSS notebook edits, Pollinations edits).
 const sampleImageCapability = computed(() =>
     getModelSampleImageCapability(store.config, modelsStore, pollinationsStore)
 );
@@ -521,9 +373,8 @@ const showSampleFeedMode = computed(() =>
 const sampleFeedHint = computed(() => {
     const count = store.sampleFolderFiles.length;
     if (isColabMoss.value) {
-        return isColabFreeTierMode.value
-            ? `Handoff hints ${store.sampleFolderFiles[0]?.fileName ?? '1 sample'} for Cell 4 Colab Edit`
-            : `Feeds 1 reference image per MOSS Edit call (rotates ${count} ${count === 1 ? 'file' : 'files'})`;
+        const fileName = store.sampleFolderFiles[0]?.fileName ?? '1 sample';
+        return `Hints ${fileName} for the notebook Edit cell. Upload the same image in the notebook (rotates ${count} ${count === 1 ? 'file' : 'files'})`;
     }
     if (showSampleFeedMode.value && store.sampleFeedMode === 'multi-ref') {
         return `Packs ${samplePackCount.value} sample refs per edit call (/v1/images/edits)`;
@@ -562,17 +413,6 @@ const pickSampleFolder = async () => {
 };
 
 watch(
-    () => store.config.model,
-    (newModelId) => {
-        if (!isTauri() || isMossProvider.value || isPollinationsProvider.value || isFreellmProvider.value) return;
-        const custom = modelsStore.getCustomModelById(newModelId);
-        if (custom && isColabLocalUrl(custom.url)) {
-            void modelsStore.checkColabHealth(custom.url);
-        }
-    }
-);
-
-watch(
     () => modelsStore.availableModels,
     (options) => {
         if (options.length > 0 && !options.some(o => o.id === store.config.model)) {
@@ -602,12 +442,18 @@ const currentLanguage = computed(() => {
 });
 
 const generate = async () => {
-    if (isColabFreeTierMode.value) {
-        await prepareHandoffAndCopy(true);
-        return;
-    }
     try {
-        await store.generate();
+        const result = await store.generate();
+        if (result?.handoffPrepared) {
+            toast.add({
+                severity: 'info',
+                summary: 'Notebook values prepared',
+                detail: 'Notebook values prepared. Nothing was sent to Colab and no image was generated.',
+                life: 4500,
+            });
+            await colabPanelRef.value?.reveal();
+            return;
+        }
         if (store.lastGenerationError) {
             toast.add({
                 severity: 'error',
@@ -625,6 +471,11 @@ const generate = async () => {
         });
     }
 };
+
+const generateButtonLabel = computed(() => {
+    if (isNotebookProxyModel.value && store.isGenerating) return 'Preparing values…';
+    return store.isGenerating ? 'Generating…' : 'Generate';
+});
 
 const cancelGeneration = async () => {
     await store.cancelActiveGeneration();
@@ -805,7 +656,7 @@ const formattedPreviewNegative = computed(() =>
         <!-- Scoped Model Selector + Language / Ping -->
         <template v-if="!isMossProvider && !isPollinationsProvider && !isFreellmProvider">
             <div class="row">
-                <Select v-model="store.config.model" :options="modelOptions" optionLabel="label" optionValue="value"
+                <Select :modelValue="store.config.model" :options="modelOptions" optionLabel="label" optionValue="value"
                     :filter="modelOptions.length > 6" placeholder="Model" class="flex-1"
                     data-testid="proxy-model-select" @change="onProxyModelChange">
                     <template #option="slotProps">
@@ -828,56 +679,6 @@ const formattedPreviewNegative = computed(() =>
                 </Button>
             </div>
 
-            <div v-if="selectedColabOrigin" class="status-strip" data-testid="colab-status-bar">
-                <Tag :value="`COLAB: ${selectedColabHealth.toUpperCase()}`" :severity="colabStatusSeverity" class="new-tag" />
-                <div class="flex-1"></div>
-                <Button icon="pi pi-heart" label="Check" size="small" severity="secondary" text
-                    :loading="selectedColabHealth === 'checking'" @click="checkSelectedColabHealth" />
-                <Button v-if="selectedColabOrigin" icon="pi pi-play" label="Start" size="small"
-                    severity="secondary" outlined :disabled="isColabFreeTierMode || modelsStore.colabStartingAll"
-                    :loading="modelsStore.colabStartingAll"
-                    v-tooltip.top="isColabFreeTierMode ? 'Disabled on Colab Free Tier (use Notebook Handoff below)' : 'Start Colab :2504 bridge'"
-                    @click="startColab" />
-                <Button v-if="anyColabActive" icon="pi pi-stop" label="Stop" size="small" severity="danger" text
-                    @click="stopColab" />
-            </div>
-            <div v-if="selectedColabOrigin && anyColabActive || isColabFreeTierMode" class="colab-handoff-strip"
-                data-testid="colab-handoff-strip">
-                <template v-if="isColabFreeTierMode">
-                    <div class="handoff-row">
-                        <Tag value="FREE TIER: NOTEBOOK" severity="info" class="new-tag" />
-                        <div class="flex-1"></div>
-                        <Button icon="pi pi-copy" label="Prepare Params" size="small" severity="secondary" outlined
-                            data-testid="colab-handoff-btn" @click="prepareHandoffAndCopy(true)" />
-                        <Button icon="pi pi-upload" label="Import PNG" size="small" severity="secondary" text
-                            data-testid="colab-import-btn" @click="handleImportColabPng" />
-                    </div>
-                    <details v-if="store.lastColabHandoff && store.lastColabHandoff.modelId === store.config.model"
-                        class="handoff-preview" data-testid="colab-handoff-preview" open>
-                        <summary class="hint">{{ store.lastColabHandoff.cellTitle }}</summary>
-                        <pre class="handoff-code">{{ store.lastColabHandoff.parametersText }}</pre>
-                        <div class="handoff-notes">
-                            <a :href="store.lastColabHandoff.notebookUrl" target="_blank" rel="noopener noreferrer"
-                                class="handoff-link">Open Colab Notebook</a>
-                            <span class="hint">{{ store.lastColabHandoff.notes[0] }}</span>
-                        </div>
-                    </details>
-                </template>
-            </div>
-            <div v-if="selectedColabPort && modelsStore.colabLogs[selectedColabPort]" class="hint mono-status-line">
-                {{ modelsStore.colabLogs[selectedColabPort] }}
-            </div>
-            <button
-                v-if="isColabPepper0 && !modelsStore.civitaiTokenStatus.configured && isTauri()"
-                type="button"
-                class="colab-token-hint"
-                data-testid="pepper0-civitai-hint"
-                v-tooltip.top="'Configure CIVITAI_API_TOKEN in Local Colab settings'"
-                @click="openModelManager('colab')"
-            >
-                <i class="pi pi-exclamation-triangle"></i>
-                <span>Civitai token missing. Set in Local Colab settings</span>
-            </button>
         </template>
 
         <!-- Pollinations Direct Model & Status -->
@@ -1092,10 +893,21 @@ const formattedPreviewNegative = computed(() =>
                 <div class="advanced-body">
                     <!-- CFG (Community Proxy / Custom only) -->
                     <div class="row" v-if="!isPollinationsProvider && !isFreellmProvider">
-                        <span class="hint param-label">CFG {{ store.config.guidanceScale }}</span>
-                        <Slider v-model="store.config.guidanceScale" :min="1" :max="isColabMoss ? 10 : 20" :step="0.5" class="flex-1"
-                            data-testid="pepper0-cfg-slider" />
+                        <template v-if="isColabMoss">
+                            <label class="hint param-label" for="moss-notebook-cfg">CFG</label>
+                            <InputNumber inputId="moss-notebook-cfg" v-model="store.config.guidanceScale"
+                                :useGrouping="false" :minFractionDigits="0" :maxFractionDigits="6" size="small" fluid
+                                aria-label="CFG" data-testid="moss-notebook-cfg-input" />
+                        </template>
+                        <template v-else>
+                            <span class="hint param-label">CFG {{ store.config.guidanceScale }}</span>
+                            <Slider v-model="store.config.guidanceScale" :min="1" :max="20" :step="0.5" class="flex-1"
+                                data-testid="pepper0-cfg-slider" />
+                        </template>
                     </div>
+                    <p v-if="isColabMoss" class="hint cfg-note" data-testid="colab-cfg-note">
+                        The notebook accepts any numeric CFG. This value is passed through unchanged.
+                    </p>
 
                     <!-- Pepper0 / Colab JANKU v5 Parameters -->
                     <template v-if="isColabPepper0">
@@ -1208,6 +1020,8 @@ const formattedPreviewNegative = computed(() =>
                 <span>{{ freellmBlockReason }}</span>
             </div>
 
+            <ColabNotebookPanel v-if="isNotebookProxyModel" ref="colabPanelRef" :model-id="store.config.model" />
+
             <!-- Dimensions & Generate: docked so the primary action stays in view. -->
             <div class="action-dock">
                 <div class="row">
@@ -1225,7 +1039,7 @@ const formattedPreviewNegative = computed(() =>
                     <div class="flex-1" style="display: flex; gap: 0.5rem">
                         <Button icon="pi pi-lightbulb" severity="warn" v-tooltip.top="'Random Prompt'"
                             aria-label="Random prompt" :loading="isRandomizing" @click="generateRandomPrompt" />
-                        <Button :label="store.isGenerating ? 'Generating…' : 'Generate'" icon="pi pi-bolt" @click="generate" :loading="store.isGenerating"
+                        <Button :label="generateButtonLabel" :icon="isNotebookProxyModel && store.isGenerating ? 'pi pi-list' : 'pi pi-bolt'" @click="generate" :loading="store.isGenerating"
                             :disabled="!store.isGenerating && ((isPollinationsProvider && pollinationsBlockReason !== null) || (isFreellmProvider && freellmBlockReason !== null))"
                             fluid class="flex-1" data-testid="generate-btn" />
                         <Button v-if="store.isGenerating" icon="pi pi-times" severity="danger" outlined
@@ -1417,6 +1231,11 @@ const formattedPreviewNegative = computed(() =>
 .hint {
     font-size: 0.75rem;
     color: var(--app-text-subtle);
+}
+
+.cfg-note {
+    margin: 0;
+    line-height: 1.4;
 }
 
 .model-option {
@@ -2046,39 +1865,6 @@ const formattedPreviewNegative = computed(() =>
     color: var(--app-accent);
 }
 
-.colab-token-hint {
-    display: flex;
-    align-items: center;
-    gap: 0.35rem;
-    width: 100%;
-    padding: 0.22rem 0.45rem;
-    border-radius: 6px;
-    border: 1px solid var(--app-border);
-    background: var(--app-panel);
-    color: var(--app-text-muted);
-    font-size: 0.7rem;
-    line-height: 1.25;
-    text-align: left;
-    cursor: pointer;
-    min-width: 0;
-}
-
-.colab-token-hint i {
-    color: var(--app-danger);
-    flex-shrink: 0;
-}
-
-.colab-token-hint span {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-}
-
-.colab-token-hint:hover {
-    background: var(--app-hover);
-    border-color: var(--app-border-strong);
-}
-
 /* Progressive disclosure for numeric/provider parameters. */
 .advanced-settings {
     border: 1px solid var(--app-border);
@@ -2128,51 +1914,6 @@ const formattedPreviewNegative = computed(() =>
     gap: 0.38rem;
     padding: 0.1rem 0.55rem 0.55rem;
     min-width: 0;
-}
-
-.colab-handoff-strip {
-    display: flex;
-    flex-direction: column;
-    gap: 0.3rem;
-}
-
-.handoff-row {
-    display: flex;
-    align-items: center;
-    gap: 0.35rem;
-    min-width: 0;
-}
-
-.handoff-preview {
-    border: 1px solid var(--app-border);
-    border-radius: 6px;
-    background: var(--app-panel);
-    padding: 0.35rem 0.45rem;
-}
-
-.handoff-code {
-    margin: 0.3rem 0;
-    max-height: 7.5rem;
-    overflow: auto;
-    font-size: 0.68rem;
-    line-height: 1.35;
-    white-space: pre-wrap;
-    word-break: break-word;
-    color: var(--app-text);
-}
-
-.handoff-notes {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.5rem;
-    flex-wrap: wrap;
-}
-
-.handoff-link {
-    font-size: 0.72rem;
-    font-weight: 600;
-    color: var(--app-accent);
 }
 
 .moss-colab-lora-box {
