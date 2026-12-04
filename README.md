@@ -133,7 +133,7 @@ The authoritative gate results are recorded in the release verification section 
 
 ## 📦 Portable Windows Release
 
-The portable Windows release is a folder, not an installer. The current verified build is `release-portable/perchance-2026-12-05-colab-api/`; its exact executable hash, size and the checks that were run are recorded in the release verification section of [docs/ui-redesign-plan.md](docs/ui-redesign-plan.md). The Colab API provider is included in that build but has not been verified against a live Google account. The release uses the x86-64-v3 CPU baseline and must not contain credentials, OAuth state, model downloads or user data. A new build must not include the retired Colab bridge. Earlier release folders are historical artifacts and may contain the retired bridge; reducing them to a single build requires approval.
+The portable Windows release is a folder, not an installer. The current verified build is `release-portable/perchance-2026-12-05-colab-api/`; its exact executable hash, size and the checks that were run are recorded in the release verification section of [docs/ui-redesign-plan.md](docs/ui-redesign-plan.md). The Colab API provider is included in that build but has not been verified against a live Google account. The release uses the x86-64-v3 CPU baseline and must not contain credentials, OAuth state, model downloads or user data. A new build must not include the retired Colab bridge. All dated historical builds were removed on 2026-12-05 so that one verified build remains; an empty, access-denied leftover folder (`perchance-2026-12-04-manual-colab-audited`) could not be deleted without changing its permissions and is reported in the release verification section.
 
 ### Build the executable
 
