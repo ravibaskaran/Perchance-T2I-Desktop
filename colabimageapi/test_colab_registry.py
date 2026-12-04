@@ -272,6 +272,29 @@ class EligibilityAndSwitchStateMachineTests(unittest.TestCase):
         self.assertEqual(res2["active_model_id"], reg.JANKU_MODEL_ID)
         self.assertTrue(any(inp and "moss_unload" in inp for _, inp in cli_calls))
 
+    def test_cli_model_and_variant_initialize_runner_and_health_without_defaulting_to_janku(self):
+        parsed = api.parse_args(["--model", reg.MOSS_COLAB_MODEL_ID, "--variant", "base"])
+        self.assertEqual(parsed.model, reg.MOSS_COLAB_MODEL_ID)
+        self.assertEqual(parsed.variant, "base")
+
+        moss_runner = api.ColabSingleThreadRunner(
+            session_name="perchance-moss-cli-test",
+            output_dir=str(Path(self.temp_dir.name) / "moss_out"),
+            initial_model_id=parsed.model,
+            initial_variant=parsed.variant,
+        )
+        moss_runner._prepare_cli_command = lambda: None
+        moss_runner._ensure_authenticated_interactive = lambda: None
+        moss_runner._run_cli = lambda args, **kw: "Current balance: 0.00 compute units" if args == ["usage"] else ""
+        moss_runner.check_colab_eligibility(force_refresh=True)
+
+        with patch.object(api, "RUNNER", moss_runner):
+            status, body = _asgi_request("GET", "/health")
+        self.assertEqual(status, 200)
+        self.assertEqual(body["status"], "free_tier_handoff_required")
+        self.assertEqual(body["active_model_id"], reg.MOSS_COLAB_MODEL_ID)
+        self.assertEqual(body["active_variant"], "base")
+
     def test_ownership_guard_never_terminates_or_mutates_user_owned_session(self):
         cli_calls = []
 

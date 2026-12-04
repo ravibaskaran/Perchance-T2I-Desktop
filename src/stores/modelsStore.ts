@@ -16,7 +16,7 @@ import {
 import type { MossTokenStatus } from './mossStore';
 
 export type ResponseOutputType = 'json' | 'image';
-export type ColabHealthStatus = 'unknown' | 'checking' | 'online' | 'offline';
+export type ColabHealthStatus = 'unknown' | 'checking' | 'online' | 'standby' | 'offline';
 export type ColabCacheStatus = 'miss' | 'partial' | 'warm' | 'unknown';
 export type ColabSessionOwnership = 'unknown' | 'app_owned' | 'user_owned';
 
@@ -580,13 +580,13 @@ export const useModelsStore = defineStore('models', {
                         },
                     });
                     if (res.ok) {
-                        this.applyColabHealthBody(res.bodyText);
-                        this.colabHealth = { ...this.colabHealth, [origin]: 'online' };
-                        this.colabStatusDetail = this.colabEligibility && !this.colabEligibility.headlessPermitted
+                        const { freeTierStandby } = this.applyColabHealthBody(res.bodyText);
+                        this.colabHealth = { ...this.colabHealth, [origin]: freeTierStandby ? 'standby' : 'online' };
+                        this.colabStatusDetail = freeTierStandby
                             ? `${origin} standby (Free Tier handoff mode)`
                             : `${origin} online (${res.status}).`;
                         void this.refreshRegisteredColabCapabilities(origin);
-                        return { ok: true, detail: this.colabStatusDetail };
+                        return { ok: !freeTierStandby, detail: this.colabStatusDetail };
                     }
                     this.colabHealth = { ...this.colabHealth, [origin]: 'offline' };
                     this.colabSwitchState = 'error';
@@ -595,15 +595,23 @@ export const useModelsStore = defineStore('models', {
                 }
                 const resp = await fetch(healthUrl, { method: 'GET' });
                 const ok = resp.ok;
+                let freeTierStandby = false;
                 if (ok) {
                     const text = await resp.text().catch(() => '');
-                    this.applyColabHealthBody(text);
+                    freeTierStandby = this.applyColabHealthBody(text).freeTierStandby;
                 } else {
                     this.colabSwitchState = 'error';
                 }
-                this.colabHealth = { ...this.colabHealth, [origin]: ok ? 'online' : 'offline' };
-                this.colabStatusDetail = `${origin} ${ok ? 'online' : `HTTP ${resp.status}`}.`;
-                return { ok, detail: this.colabStatusDetail };
+                this.colabHealth = {
+                    ...this.colabHealth,
+                    [origin]: !ok ? 'offline' : freeTierStandby ? 'standby' : 'online',
+                };
+                this.colabStatusDetail = !ok
+                    ? `${origin} HTTP ${resp.status}.`
+                    : freeTierStandby
+                        ? `${origin} standby (Free Tier handoff mode).`
+                        : `${origin} online.`;
+                return { ok: ok && !freeTierStandby, detail: this.colabStatusDetail };
             } catch (e) {
                 this.colabHealth = { ...this.colabHealth, [origin]: 'offline' };
                 this.colabSessionOwnership = 'unknown';
@@ -614,10 +622,11 @@ export const useModelsStore = defineStore('models', {
             }
         },
 
-        applyColabHealthBody(bodyText?: string | null) {
-            if (!bodyText) return;
+        applyColabHealthBody(bodyText?: string | null): { freeTierStandby: boolean } {
+            if (!bodyText) return { freeTierStandby: false };
             try {
                 const parsed = JSON.parse(bodyText) as Record<string, unknown>;
+                let freeTierStandby = parsed.status === 'free_tier_handoff_required';
                 if (typeof parsed.active_model_id === 'string' && getColabCapability(parsed.active_model_id)) {
                     this.colabActiveModelId = parsed.active_model_id;
                 }
@@ -650,10 +659,13 @@ export const useModelsStore = defineStore('models', {
                     };
                     if (!this.colabEligibility.headlessPermitted) {
                         this.colabExecutionMode = 'free_tier_notebook';
+                        freeTierStandby = true;
                     }
                 }
+                return { freeTierStandby };
             } catch {
                 // Ignore non-JSON health text cleanly
+                return { freeTierStandby: false };
             }
         },
 
@@ -694,12 +706,14 @@ export const useModelsStore = defineStore('models', {
             if (!getColabCapability(targetModelId)) {
                 return { ok: false, detail: `Unregistered Colab model id: ${targetModelId}` };
             }
-            if (this.colabExecutionMode === 'free_tier_notebook' && this.colabHealth[COLAB_PEPPER0_ORIGIN] !== 'online') {
+            if (this.colabExecutionMode === 'free_tier_notebook') {
                 this.colabActiveModelId = targetModelId;
                 if (options?.variant) this.colabActiveVariant = options.variant;
+                const displayName = getColabCapability(targetModelId)?.displayName || targetModelId;
+                this.colabStatusDetail = `Selected ${displayName} for Free-Tier Notebook Handoff.`;
                 return {
                     ok: true,
-                    detail: 'Selected Colab profile for Free-Tier Notebook Handoff.',
+                    detail: this.colabStatusDetail,
                 };
             }
 
@@ -851,7 +865,7 @@ export const useModelsStore = defineStore('models', {
 
         async launchColabScript(
             scriptName: string,
-            options?: { preloadWeights?: boolean }
+            options?: { preloadWeights?: boolean; modelId?: string; variant?: ColabMossVariant }
         ): Promise<string> {
             if (!isTauri()) {
                 throw new Error('Launching local Colab scripts requires the desktop app.');
@@ -861,21 +875,25 @@ export const useModelsStore = defineStore('models', {
             }
             await this.initColabListeners();
             const preloadWeights = options?.preloadWeights ?? this.colabPreloadWeights;
+            const invokePayload: Record<string, unknown> = {
+                repoPath: this.colabRepoPath.trim(),
+                scriptName,
+                sharedSession: this.colabSharedSession,
+                preloadWeights,
+            };
+            if (options?.modelId) {
+                invokePayload.modelId = options.modelId;
+                if (options.variant) {
+                    invokePayload.variant = options.variant;
+                }
+            }
             const res = await invoke<{
                 port: number;
                 pid: number | null;
                 sharedSession: boolean;
                 alreadyOnline?: boolean;
                 message: string;
-            }>(
-                'colab_start_server',
-                {
-                    repoPath: this.colabRepoPath.trim(),
-                    scriptName,
-                    sharedSession: this.colabSharedSession,
-                    preloadWeights,
-                }
-            );
+            }>('colab_start_server', invokePayload);
             this.colabHealth = {
                 ...this.colabHealth,
                 [`http://127.0.0.1:${res.port}`]: res.alreadyOnline ? 'online' : 'checking',
@@ -885,7 +903,11 @@ export const useModelsStore = defineStore('models', {
             return res.message;
         },
 
-        async startColabServer(options?: { preloadWeights?: boolean }): Promise<string> {
+        async startColabServer(options?: {
+            preloadWeights?: boolean;
+            modelId?: string;
+            variant?: ColabMossVariant;
+        }): Promise<string> {
             if (!isTauri()) {
                 throw new Error('Launching local Colab servers requires the desktop app.');
             }
@@ -896,6 +918,14 @@ export const useModelsStore = defineStore('models', {
                 return 'Colab startup sequence is already running.';
             }
 
+            const targetModelId = options?.modelId && getColabCapability(options.modelId)
+                ? options.modelId
+                : this.colabActiveModelId;
+            const targetVariant = targetModelId === COLAB_MOSS_MODEL_ID
+                ? (options?.variant ?? this.colabActiveVariant)
+                : undefined;
+            const targetLabel = getColabCapability(targetModelId)?.displayName || 'Colab JANKU v5 + Pepper0';
+
             await this.initColabListeners();
             this.colabStartingAll = true;
             this.colabStartAllCancelled = false;
@@ -903,24 +933,48 @@ export const useModelsStore = defineStore('models', {
             const origin = COLAB_PEPPER0_ORIGIN;
 
             try {
-                this.colabStatusDetail = 'Starting Colab JANKU v5 + Pepper0 (:2504)...';
-                const launchMsg = await this.launchColabScript(COLAB_PEPPER0_SCRIPT, options);
+                this.colabStatusDetail = `Starting ${targetLabel} (:2504)...`;
+                const launchMsg = await this.launchColabScript(COLAB_PEPPER0_SCRIPT, {
+                    preloadWeights: options?.preloadWeights,
+                    modelId: targetModelId !== COLAB_PEPPER0_MODEL_ID ? targetModelId : undefined,
+                    variant: targetVariant,
+                });
 
                 for (let poll = 0; poll < 240; poll++) {
                     if (this.colabStartAllCancelled) break;
-                    if (this.colabHealth[origin] === 'online') break;
+                    const currentHealth = this.colabHealth[origin];
+                    if (currentHealth === 'online' || currentHealth === 'standby') break;
                     const health = await this.checkColabHealth(origin);
-                    if (health.ok) break;
+                    if (health.ok || this.colabHealth[origin] === 'standby') break;
                     await new Promise((r) => setTimeout(r, 2500));
                 }
 
                 if (this.colabStartAllCancelled) {
                     return 'Colab startup cancelled.';
                 }
-                const online = this.colabHealth[origin] === 'online';
-                this.colabStatusDetail = online
-                    ? 'Colab JANKU v5 + Pepper0 (:2504) online.'
-                    : (launchMsg || 'Colab server (:2504) did not report online before timeout.');
+
+                if (
+                    this.colabHealth[origin] === 'online' &&
+                    this.colabExecutionMode === 'eligible_bridge' &&
+                    this.colabActiveModelId !== targetModelId
+                ) {
+                    const sw = await this.switchColabModel(targetModelId, {
+                        variant: targetVariant,
+                        preload: options?.preloadWeights,
+                    });
+                    if (!sw.ok) {
+                        return sw.detail;
+                    }
+                }
+
+                const finalStatus = this.colabHealth[origin];
+                if (finalStatus === 'standby') {
+                    this.colabStatusDetail = `${targetLabel} (:2504) standby (Free Tier handoff required).`;
+                } else if (finalStatus === 'online') {
+                    this.colabStatusDetail = `${targetLabel} (:2504) online.`;
+                } else {
+                    this.colabStatusDetail = launchMsg || 'Colab server (:2504) did not report online before timeout.';
+                }
                 return this.colabStatusDetail;
             } finally {
                 this.colabStartingAll = false;

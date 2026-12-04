@@ -229,10 +229,9 @@ const ensureMossColabFieldsInitialized = () => {
 
 const onProxyModelChange = (event: { value?: string }) => {
     const nextModel = event?.value ?? store.config.model;
-    if (isRegisteredColabModelId(nextModel)) {
-        store.selectProxyModel(nextModel);
-    } else {
-        store.selectProxyModel(nextModel);
+    store.selectProxyModel(nextModel);
+    if (isRegisteredColabModelId(nextModel) && modelsStore.colabExecutionMode === 'free_tier_notebook') {
+        modelsStore.colabActiveModelId = nextModel;
     }
 };
 
@@ -334,7 +333,7 @@ const selectedColabHealth = computed(() => {
 const anyColabActive = computed(() =>
     modelsStore.colabStartingAll
     || modelsStore.colabManagedPorts.length > 0
-    || Object.values(modelsStore.colabHealth).some((s) => s === 'online' || s === 'checking')
+    || Object.values(modelsStore.colabHealth).some((s) => s === 'online' || s === 'checking' || s === 'standby')
 );
 
 const colabStatusSeverity = computed(() => {
@@ -342,6 +341,7 @@ const colabStatusSeverity = computed(() => {
         case 'online':
             return 'success';
         case 'checking':
+        case 'standby':
             return 'warn';
         case 'offline':
             return 'danger';
@@ -355,11 +355,26 @@ const checkSelectedColabHealth = async () => {
 };
 
 const startColab = async () => {
+    if (isColabFreeTierMode.value) {
+        toast.add({
+            severity: 'info',
+            summary: 'Free-Tier Notebook Handoff',
+            detail: 'Colab Free Tier runs manually in your browser notebook (use Prepare Params & Import PNG).',
+            life: 3500,
+        });
+        return;
+    }
     try {
         if (!modelsStore.colabRepoPath.trim() && isTauri()) {
             await modelsStore.initColabEnvironment();
         }
-        const msg = await modelsStore.startColabServer();
+        const targetId = isRegisteredColabModelId(store.config.model)
+            ? store.config.model
+            : modelsStore.colabActiveModelId;
+        const msg = await modelsStore.startColabServer({
+            modelId: targetId,
+            variant: store.config.mossVariant,
+        });
         toast.add({ severity: 'success', summary: 'Colab Ready', detail: msg, life: 3500 });
     } catch (e) {
         toast.add({
@@ -819,7 +834,10 @@ const formattedPreviewNegative = computed(() =>
                 <Button icon="pi pi-heart" label="Check" size="small" severity="secondary" text
                     :loading="selectedColabHealth === 'checking'" @click="checkSelectedColabHealth" />
                 <Button v-if="selectedColabOrigin" icon="pi pi-play" label="Start" size="small"
-                    severity="secondary" outlined :loading="modelsStore.colabStartingAll" @click="startColab" />
+                    severity="secondary" outlined :disabled="isColabFreeTierMode || modelsStore.colabStartingAll"
+                    :loading="modelsStore.colabStartingAll"
+                    v-tooltip.top="isColabFreeTierMode ? 'Disabled on Colab Free Tier (use Notebook Handoff below)' : 'Start Colab :2504 bridge'"
+                    @click="startColab" />
                 <Button v-if="anyColabActive" icon="pi pi-stop" label="Stop" size="small" severity="danger" text
                     @click="stopColab" />
             </div>

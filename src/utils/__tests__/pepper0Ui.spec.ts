@@ -149,6 +149,10 @@ describe('Pepper0 Colab UI & ImagePreview', () => {
         await flushPromises();
         expect(cp.find('[data-testid="pepper0-civitai-hint"]').exists()).toBe(false);
 
+        // Switch to Paid Bridge mode to exercise Check / Start / Stop server wiring
+        modelsStore.colabExecutionMode = 'eligible_bridge';
+        await flushPromises();
+
         // Button actions wire to single-server store actions
         const checkBtn = strip.findAll('button').find((b) => b.text().trim() === 'Check')!;
         await checkBtn.trigger('click');

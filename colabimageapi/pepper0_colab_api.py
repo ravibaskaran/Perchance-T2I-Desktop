@@ -700,7 +700,17 @@ class ColabSingleThreadRunner:
         assign_retries: int = 3,
         assign_retry_delay: int = 20,
         preload_weights: bool = False,
+        initial_model_id: str = JANKU_MODEL_ID,
+        initial_variant: Optional[str] = None,
     ):
+        descriptor = get_registered_model(initial_model_id)
+        resolved_variant: Optional[str] = None
+        if descriptor.id == MOSS_COLAB_MODEL_ID:
+            candidate_variant = (initial_variant or "sft").strip().lower()
+            if candidate_variant not in ("sft", "base"):
+                raise ValueError(f"Unsupported MOSS variant '{initial_variant}'. Expected 'sft' or 'base'.")
+            resolved_variant = candidate_variant
+
         self.session_name = session_name
         self.gpu_type = gpu_type
         self.high_mem = high_mem
@@ -722,8 +732,8 @@ class ColabSingleThreadRunner:
         self._win_shim_path: Optional[Path] = None
 
         # Multi-model registry, ownership, switch & cache state (v1)
-        self.active_model_id: str = JANKU_MODEL_ID
-        self.active_variant: Optional[str] = None
+        self.active_model_id: str = descriptor.id
+        self.active_variant: Optional[str] = resolved_variant
         self.session_ownership: str = "unknown"  # "unknown" | "app_owned" | "user_owned"
         self.switch_state: str = "idle"
         self.active_job_stage: str = "idle"
@@ -2198,12 +2208,24 @@ def openai_compatible_generations(req: OpenAIImageCompatRequest):
     }
 
 
-def parse_args():
+def parse_args(argv: Optional[List[str]] = None):
     parser = argparse.ArgumentParser(
         description=(
             "Automatically launch Google Colab via google-colab-cli and serve "
-            "single-thread Diffusers API for JANKU v5 + Pepper0 Illustrious v1.1."
+            "registered Colab models (JANKU v5 + Pepper0 and MOSS-Image)."
         )
+    )
+    parser.add_argument(
+        "--model",
+        default=JANKU_MODEL_ID,
+        choices=[JANKU_MODEL_ID, MOSS_COLAB_MODEL_ID],
+        help=f"Initial registered Colab model adapter to activate (default: {JANKU_MODEL_ID}).",
+    )
+    parser.add_argument(
+        "--variant",
+        default=None,
+        choices=["sft", "base"],
+        help="Optional MOSS-Image variant when --model is colab-moss-image (sft or base).",
     )
     parser.add_argument(
         "--session",
@@ -2269,7 +2291,7 @@ def parse_args():
         default=DEFAULT_PORT,
         help=f"Port number to bind the API server to (default: {DEFAULT_PORT}).",
     )
-    return parser.parse_args()
+    return parser.parse_args(argv)
 
 
 if __name__ == "__main__":
@@ -2287,6 +2309,8 @@ if __name__ == "__main__":
         assign_retries=cli_args.assign_retries,
         assign_retry_delay=cli_args.assign_delay,
         preload_weights=cli_args.preload_weights,
+        initial_model_id=cli_args.model,
+        initial_variant=cli_args.variant,
     )
 
     # Run uvicorn with workers=1 combined with threading.Lock() to strictly guarantee single-thread execution

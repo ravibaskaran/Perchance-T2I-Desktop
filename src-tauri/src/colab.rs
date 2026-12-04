@@ -303,11 +303,33 @@ pub fn civitai_clear_token(app: AppHandle) -> TokenStatus {
     clear_token(&app, &CIVITAI_SPEC)
 }
 
-pub fn build_colab_cli_args(
+pub fn validate_optional_colab_model(
+    model_id: Option<&str>,
+    variant: Option<&str>,
+) -> Result<(Option<&'static str>, Option<&'static str>), String> {
+    let valid_model = match model_id.map(str::trim).filter(|s| !s.is_empty()) {
+        None => None,
+        Some("colab-pepper0-janku") => Some("colab-pepper0-janku"),
+        Some("colab-moss-image") => Some("colab-moss-image"),
+        Some(other) => return Err(format!("Unsupported Colab model id: {other}")),
+    };
+    let valid_variant = match variant.map(str::trim).filter(|s| !s.is_empty()) {
+        None => None,
+        Some("sft") => Some("sft"),
+        Some("base") => Some("base"),
+        Some(other) => return Err(format!("Unsupported MOSS variant: {other}")),
+    };
+    Ok((valid_model, valid_variant))
+}
+
+pub fn build_colab_cli_args_with_model(
     script_path: &Path,
     shared_session: bool,
     preload_weights: bool,
-) -> Vec<OsString> {
+    model_id: Option<&str>,
+    variant: Option<&str>,
+) -> Result<Vec<OsString>, String> {
+    let (valid_model, valid_variant) = validate_optional_colab_model(model_id, variant)?;
     let mut args = vec![
         OsString::from("-u"),
         script_path.as_os_str().to_os_string(),
@@ -320,7 +342,27 @@ pub fn build_colab_cli_args(
     if preload_weights {
         args.push(OsString::from("--preload-weights"));
     }
-    args
+    if let Some(m) = valid_model {
+        args.push(OsString::from("--model"));
+        args.push(OsString::from(m));
+    }
+    if valid_model == Some("colab-moss-image") {
+        if let Some(v) = valid_variant {
+            args.push(OsString::from("--variant"));
+            args.push(OsString::from(v));
+        }
+    }
+    Ok(args)
+}
+
+#[allow(dead_code)]
+pub fn build_colab_cli_args(
+    script_path: &Path,
+    shared_session: bool,
+    preload_weights: bool,
+) -> Vec<OsString> {
+    build_colab_cli_args_with_model(script_path, shared_session, preload_weights, None, None)
+        .unwrap_or_default()
 }
 
 type TempLogHolder = Arc<Mutex<Option<(File, PathBuf)>>>;
@@ -482,10 +524,14 @@ pub async fn colab_start_server(
     script_name: Option<String>,
     shared_session: Option<bool>,
     preload_weights: Option<bool>,
+    model_id: Option<String>,
+    variant: Option<String>,
 ) -> Result<ColabStartResult, String> {
     let (py_script, port) = resolve_colab_script_target(script_name.as_deref().unwrap_or(""))?;
     let use_shared = shared_session.unwrap_or(true);
     let use_preload = preload_weights.unwrap_or(false);
+    let (validated_model, validated_variant) =
+        validate_optional_colab_model(model_id.as_deref(), variant.as_deref())?;
 
     if probe_local_health(port).await {
         return Ok(ColabStartResult {
@@ -539,7 +585,13 @@ pub async fn colab_start_server(
     }
 
     let mut cmd = Command::new(&python_exe);
-    cmd.args(build_colab_cli_args(&script_path, use_shared, use_preload));
+    cmd.args(build_colab_cli_args_with_model(
+        &script_path,
+        use_shared,
+        use_preload,
+        validated_model,
+        validated_variant,
+    )?);
     if let Some((token, _source)) = resolve_token(&app, &CIVITAI_SPEC) {
         cmd.env("CIVITAI_API_TOKEN", token.expose());
     }
@@ -819,6 +871,45 @@ mod tests {
                 OsString::from("pepper0_colab_api.py"),
             ]
         );
+
+        let moss_args = build_colab_cli_args_with_model(
+            script,
+            true,
+            false,
+            Some("colab-moss-image"),
+            Some("base"),
+        )
+        .expect("MOSS args should validate");
+        assert_eq!(
+            moss_args,
+            vec![
+                OsString::from("-u"),
+                OsString::from("pepper0_colab_api.py"),
+                OsString::from("--session"),
+                OsString::from("shared-colab-gpu"),
+                OsString::from("--keep-session"),
+                OsString::from("--model"),
+                OsString::from("colab-moss-image"),
+                OsString::from("--variant"),
+                OsString::from("base"),
+            ]
+        );
+        assert!(build_colab_cli_args_with_model(
+            script,
+            true,
+            false,
+            Some("evil-model"),
+            None,
+        )
+        .is_err());
+        assert!(build_colab_cli_args_with_model(
+            script,
+            true,
+            false,
+            Some("colab-moss-image"),
+            Some("bad_variant"),
+        )
+        .is_err());
     }
 
     #[test]

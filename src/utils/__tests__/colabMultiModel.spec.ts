@@ -262,12 +262,67 @@ describe('Colab multi-model registry, MOSS adapter controls, and Free-Tier hando
         expect(modelsStore.colabHealth['http://127.0.0.1:2504']).toBe('offline');
         expect(modelsStore.colabSessionOwnership).toBe('unknown');
 
+        // Standby / Free-Tier /health must NOT mark :2504 online, and Select must still switch locally & sync Create
+        invokeMock.mockResolvedValueOnce({
+            ok: true,
+            status: 200,
+            bodyText: JSON.stringify({
+                status: 'free_tier_handoff_required',
+                active_model_id: COLAB_PEPPER0_MODEL_ID,
+                eligibility: {
+                    tier: 'unknown',
+                    has_compute_units: false,
+                    headless_permitted: false,
+                    detail: 'Free Tier',
+                },
+            }),
+        });
+        const standbyRes = await modelsStore.checkColabHealth('http://127.0.0.1:2504');
+        expect(standbyRes.ok).toBe(false);
+        expect(modelsStore.colabHealth['http://127.0.0.1:2504']).toBe('standby');
+
+        const genStoreSync = useGeneratorStore();
+        genStoreSync.config.model = COLAB_PEPPER0_MODEL_ID;
+        const freeSwitchRes = await modelsStore.switchColabModel(COLAB_MOSS_MODEL_ID, { variant: 'base' });
+        expect(freeSwitchRes.ok).toBe(true);
+        expect(modelsStore.colabActiveModelId).toBe(COLAB_MOSS_MODEL_ID);
+
+        // Eligible bridge startup forwards selected MOSS model/variant instead of hardcoding JANKU
+        modelsStore.colabExecutionMode = 'eligible_bridge';
+        modelsStore.colabRepoPath = 'E:\\tmp\\pepper0-colab-api';
+        modelsStore.colabHealth['http://127.0.0.1:2504'] = 'offline';
+        invokeMock.mockImplementation(async (cmd: string, args: any) => {
+            if (cmd === 'colab_start_server') {
+                expect(args.modelId).toBe(COLAB_MOSS_MODEL_ID);
+                expect(args.variant).toBe('base');
+                return { port: 2504, pid: 999, sharedSession: true, alreadyOnline: false, message: 'started' };
+            }
+            if (cmd === 'custom_http_request' && args?.request?.url?.includes('/health')) {
+                return {
+                    ok: true,
+                    status: 200,
+                    bodyText: JSON.stringify({
+                        status: 'ready',
+                        active_model_id: COLAB_MOSS_MODEL_ID,
+                        active_variant: 'base',
+                    }),
+                };
+            }
+            return [];
+        });
+        const mossStartSummary = await modelsStore.startColabServer({ modelId: COLAB_MOSS_MODEL_ID, variant: 'base' });
+        expect(mossStartSummary).toContain('MOSS-Image');
+        expect(modelsStore.colabActiveModelId).toBe(COLAB_MOSS_MODEL_ID);
+
         // 403 policy block reverts execution mode cleanly to free_tier_notebook
         modelsStore.colabHealth['http://127.0.0.1:2504'] = 'online';
         invokeMock.mockResolvedValue({ ok: false, status: 403, bodyText: 'Colab Free Tier requires Notebook Handoff.' });
         const policyRes = await modelsStore.switchColabModel(COLAB_MOSS_MODEL_ID);
         expect(policyRes.policyBlocked).toBe(true);
         expect(modelsStore.colabExecutionMode).toBe('free_tier_notebook');
+
+        modelsStore.colabActiveModelId = COLAB_PEPPER0_MODEL_ID;
+        genStoreSync.config.model = COLAB_PEPPER0_MODEL_ID;
 
         const mm = mount(ModelManager, {
             props: { visible: false, initialTab: 'colab' },
@@ -282,6 +337,15 @@ describe('Colab multi-model registry, MOSS adapter controls, and Free-Tier hando
         expect(mm.find('[data-testid="colab-execution-mode"]').exists()).toBe(true);
         expect(mm.get('[data-testid="colab-registry-table"]').text()).toContain('MOSS-Image');
         expect(mm.get('[data-testid="colab-registry-table"]').text()).toContain('Shared VM');
+
+        // Start Server is disabled in Free-Tier mode, and Adapter Select switches to MOSS + syncs Create
+        const startServerBtn = mm.findAll('button').find((b) => b.text().trim() === 'Start Server');
+        expect((startServerBtn?.element as HTMLButtonElement | undefined)?.disabled).toBe(true);
+        const selectAdapterBtn = mm.get('[data-testid="colab-registry-table"]').findAll('button').find((b) => b.text().trim() === 'Select');
+        await selectAdapterBtn!.trigger('click');
+        await flushPromises();
+        expect(modelsStore.colabActiveModelId).toBe(COLAB_MOSS_MODEL_ID);
+        expect(genStoreSync.config.model).toBe(COLAB_MOSS_MODEL_ID);
     });
 
     it('resolves separate prompt profile and keeps Colab MOSS PNG metadata distinct from HF Space MOSS', async () => {

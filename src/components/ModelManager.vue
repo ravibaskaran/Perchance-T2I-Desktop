@@ -273,11 +273,17 @@ const colabServerRows = computed(() => [
     },
 ]);
 
+const isFreeTierColab = computed(() => modelsStore.colabExecutionMode === 'free_tier_notebook');
+
 const handleSwitchColabAdapter = async (targetModelId: string) => {
     const res = await modelsStore.switchColabModel(targetModelId, {
         variant: modelsStore.colabActiveVariant,
         preload: modelsStore.colabPreloadWeights,
     });
+    if (res.ok) {
+        generatorStore.config.provider = 'proxy';
+        generatorStore.selectProxyModel(targetModelId);
+    }
     if (res.conflict) {
         confirm.require({
             header: 'User-Owned Colab Session Detected',
@@ -291,6 +297,10 @@ const handleSwitchColabAdapter = async (targetModelId: string) => {
                     preload: modelsStore.colabPreloadWeights,
                     allowUserSessionTakeover: true,
                 });
+                if (retry.ok) {
+                    generatorStore.config.provider = 'proxy';
+                    generatorStore.selectProxyModel(targetModelId);
+                }
                 toast.add({
                     severity: retry.ok ? 'success' : 'error',
                     summary: retry.ok ? 'Switched Colab Model' : 'Switch Failed',
@@ -310,9 +320,21 @@ const handleSwitchColabAdapter = async (targetModelId: string) => {
 };
 
 const handleStartColabServer = async () => {
+    if (isFreeTierColab.value) {
+        toast.add({
+            severity: 'info',
+            summary: 'Free-Tier Notebook Handoff',
+            detail: 'Headless :2504 requires Paid Compute Units. Use Adapter > Select and Prepare Params in Create.',
+            life: 3500,
+        });
+        return;
+    }
     modelsStore.setColabRepoPath(colabRepoDraft.value);
     try {
-        const msg = await modelsStore.startColabServer();
+        const msg = await modelsStore.startColabServer({
+            modelId: modelsStore.colabActiveModelId,
+            variant: modelsStore.colabActiveVariant,
+        });
         toast.add({ severity: 'success', summary: 'Colab Server Ready', detail: msg, life: 3500 });
     } catch (e) {
         toast.add({
@@ -330,6 +352,15 @@ const handleStopColabServer = async () => {
 };
 
 const handlePreloadColabWeights = async () => {
+    if (isFreeTierColab.value) {
+        toast.add({
+            severity: 'info',
+            summary: 'Free-Tier Notebook Handoff',
+            detail: 'Headless weight preloading requires Paid Compute Units.',
+            life: 3000,
+        });
+        return;
+    }
     modelsStore.setColabRepoPath(colabRepoDraft.value);
     colabPreloading.value = true;
     try {
@@ -520,6 +551,20 @@ const getColabHealthTag = (url: string) => {
     const origin = getColabOrigin(url);
     if (!origin) return null;
     return modelsStore.colabHealth[origin] || 'unknown';
+};
+
+const getColabHealthSeverity = (url: string): 'success' | 'warn' | 'danger' | 'secondary' => {
+    switch (getColabHealthTag(url)) {
+        case 'online':
+            return 'success';
+        case 'checking':
+        case 'standby':
+            return 'warn';
+        case 'offline':
+            return 'danger';
+        default:
+            return 'secondary';
+    }
 };
 
 const handleSaveMossToken = async () => {
@@ -1164,12 +1209,16 @@ const restoreColabModels = () => {
 
                     <div class="toolbar">
                         <Button label="Start Server" icon="pi pi-play" size="small"
-                            :loading="modelsStore.colabStartingAll" @click="handleStartColabServer" />
+                            :disabled="isFreeTierColab || modelsStore.colabStartingAll"
+                            :loading="modelsStore.colabStartingAll"
+                            v-tooltip.top="isFreeTierColab ? 'Disabled on Free-Tier Browser Notebook (use Adapter > Select & Create Prepare Params)' : 'Start Colab :2504 bridge'"
+                            @click="handleStartColabServer" />
                         <Button label="Stop" icon="pi pi-stop" size="small" severity="danger" outlined
                             @click="handleStopColabServer" />
                         <Button label="Check Health" icon="pi pi-heart" size="small" severity="secondary" outlined
                             @click="handleCheckAllColabHealth" />
                         <Button label="Preload Weights" icon="pi pi-bolt" size="small" severity="secondary" outlined
+                            :disabled="isFreeTierColab || colabPreloading"
                             :loading="colabPreloading" @click="handlePreloadColabWeights" />
                     </div>
 
@@ -1184,7 +1233,7 @@ const restoreColabModels = () => {
                         <Column header="Health" style="width: 7rem;">
                             <template #body="{ data }">
                                 <Tag :value="getColabHealthTag(data.url) || 'unknown'"
-                                    :severity="getColabHealthTag(data.url) === 'online' ? 'success' : getColabHealthTag(data.url) === 'checking' ? 'warn' : 'secondary'" />
+                                    :severity="getColabHealthSeverity(data.url)" />
                             </template>
                         </Column>
                         <Column header="Session Mode" style="width: 7rem;">
@@ -1269,7 +1318,7 @@ const restoreColabModels = () => {
                                         <Tag :value="data.method" severity="info" class="mini-tag" />
                                         <Tag v-if="isColabLocalUrl(data.url)"
                                             :value="getColabHealthTag(data.url) || 'local'"
-                                            :severity="getColabHealthTag(data.url) === 'online' ? 'success' : 'secondary'"
+                                            :severity="getColabHealthSeverity(data.url)"
                                             class="mini-tag" />
                                         <span class="url-text" :title="data.url">{{ data.url }}</span>
                                     </div>
