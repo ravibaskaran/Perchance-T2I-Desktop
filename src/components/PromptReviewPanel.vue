@@ -86,9 +86,13 @@ onBeforeUnmount(() => {
         </header>
 
         <p v-if="props.showDisclosure" class="prp-disclosure" data-testid="prompt-review-disclosure">
-            Improve prompt sends your positive draft and the selected image-model context to
-            {{ props.hostLabel }}. Scratchpad, negative prompt, style, images and history are not sent.
-            Your saved FreeLLM key is sent to this host in an authorization header.
+            Improve prompt sends a request to the /v1/chat/completions endpoint on {{ props.hostLabel }}
+            and sends your saved FreeLLM key to that host in an Authorization header. The body holds a
+            fixed system instruction, your positive draft, a safe image-target label (provider and
+            model family, or 'unknown'), the selected prompt-profile guidance, and the model, stream
+            and max_tokens control fields; scratchpad, negative prompt, style, images, history and
+            endpoint URLs are not included. It does not change the image provider or model and does
+            not generate an image.
         </p>
 
         <dl class="prp-meta">

@@ -8,6 +8,7 @@ import PrimeVue from 'primevue/config';
 import Tooltip from 'primevue/tooltip';
 import App from '../../App.vue';
 import { useScratchpadStore } from '../../stores/scratchpadStore';
+import { useNavigationStore } from '../../stores/navigationStore';
 
 declare const process: { cwd(): string };
 
@@ -213,14 +214,78 @@ describe('Mounted shell accessibility', () => {
             .attributes('aria-label')).toBe('Persistent scratchpad');
     });
 
-    it('names the header scratchpad toggle with its live state', async () => {
+    it('announces the scratchpad state in the Create top bar with an Edit action', async () => {
         await flushPromises();
-        const label = () => wrapper!.get('[data-testid="header-scratchpad-btn"]').attributes('aria-label');
-        expect(label()).toBe('Persistent scratchpad (Off)');
+        const summary = wrapper!.get('[data-testid="scratchpad-summary"]');
+        expect(summary.attributes('role')).toBe('group');
+        expect(summary.attributes('aria-label')).toBe('Scratchpad status');
+        expect(summary.get('.summary-label').attributes('aria-live')).toBe('polite');
+        expect(summary.get('.summary-label').text()).toBe('Scratchpad off (Off)');
 
         useScratchpadStore().positiveText = 'golden hour';
         await flushPromises();
-        expect(label()).toBe('Persistent scratchpad (Pos)');
+        expect(summary.get('.summary-label').text()).toBe('Scratchpad on (Pos)');
+
+        const edit = wrapper!.get('[data-testid="scratchpad-edit-btn"]');
+        expect(edit.element.tagName).toBe('BUTTON');
+        expect((edit.element as HTMLButtonElement).tabIndex).toBe(0);
+        await edit.trigger('click');
+        await flushPromises();
+        expect(useNavigationStore().workspace).toBe('scratchpad');
+    });
+
+    it('exposes the saved-prompt toggle with expanded state and a visible focus ring', async () => {
+        await flushPromises();
+        const toggle = wrapper!.get('[data-testid="saved-prompt-toggle"]');
+        expect(toggle.element.tagName).toBe('BUTTON');
+        expect(toggle.attributes('aria-expanded')).toBe('false');
+        expect(toggle.attributes('aria-controls')).toBe('saved-prompt-dock');
+        expect(appSource).toContain('.topbar-btn:focus-visible');
+
+        await toggle.trigger('click');
+        await flushPromises();
+        expect(toggle.attributes('aria-expanded')).toBe('true');
+        expect(wrapper!.get('#saved-prompt-dock').isVisible()).toBe(true);
+    });
+
+    it('associates the Image provider label with the provider combobox', async () => {
+        await flushPromises();
+        const label = wrapper!.get('label[for="image-provider"]');
+        expect(label.text()).toBe('Image provider');
+
+        const block = wrapper!.get('[data-testid="provider-switcher"]').element.closest('.provider-block');
+        expect(block).not.toBeNull();
+        const combo = block!.querySelector('#image-provider') as HTMLElement | null;
+        expect(combo).not.toBeNull();
+        expect(combo!.getAttribute('role')).toBe('combobox');
+
+        // The old "Image model" caption described the wrong control and is gone.
+        expect(block!.querySelector('span.field-label')).toBeNull();
+    });
+
+    it('collapses negative, style and advanced controls while keeping their ids mounted', async () => {
+        await flushPromises();
+        const create = wrapper!.get('[data-testid="workspace-create"]');
+        const disclosures = create.findAll('details');
+        const summaryTexts = disclosures.map((details) => details.get('summary').text());
+        expect(summaryTexts).toContain('Negative prompt');
+        expect(summaryTexts).toContain('Style');
+        expect(summaryTexts).toContain('Advanced settings');
+
+        // Closed by default keeps the Create column short; native details keeps them in the DOM.
+        for (const details of disclosures) {
+            expect((details.element as HTMLDetailsElement).open).toBe(false);
+        }
+
+        for (const id of ['negative-prompt-input', 'expand-negative-prompt-btn', 'advanced-settings']) {
+            expect(create.find(`[data-testid="${id}"]`).exists(), id).toBe(true);
+        }
+        expect(create.find('button.style-trigger-btn').exists()).toBe(true);
+
+        const advancedSummary = create.findAll('summary')
+            .find((summary) => summary.text().includes('Advanced settings'))!;
+        advancedSummary.element.focus();
+        expect(document.activeElement).toBe(advancedSummary.element);
     });
 
     it('ships a reduced-motion media query', () => {

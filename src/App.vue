@@ -1,34 +1,49 @@
 <script setup lang="ts">
-import { onMounted, computed } from 'vue';
+import { onMounted, computed, ref, watch } from 'vue';
 import ControlPanel from './components/ControlPanel.vue';
 import PromptList from './components/PromptList.vue';
 import ImagePreview from './components/ImagePreview.vue';
 import SavedPromptDock from './components/SavedPromptDock.vue';
 import HistoryPanel from './components/HistoryPanel.vue';
 import BrowseImagesView from './components/BrowseImagesView.vue';
-import ScratchpadPanel from './components/ScratchpadPanel.vue';
+import ScratchpadSummary from './components/ScratchpadSummary.vue';
 import AppNav from './components/AppNav.vue';
 import ScratchpadWorkspace from './components/ScratchpadWorkspace.vue';
 import SettingsWorkspace from './components/SettingsWorkspace.vue';
 import { useGeneratorStore } from './stores/generatorStore';
-import { useScratchpadStore } from './stores/scratchpadStore';
 import { useThemeStore, type ThemePreference } from './stores/themeStore';
 import { useNavigationStore, WORKSPACE_LABELS } from './stores/navigationStore';
 
 const store = useGeneratorStore();
-const scratchpadStore = useScratchpadStore();
 const themeStore = useThemeStore();
 const nav = useNavigationStore();
+
+// The scratchpad UI now lives only in the Scratchpad workspace; scratchpadStore.isOpen is
+// kept for persisted-data compatibility.
+// null = automatic (follow selection); true/false is an explicit user override.
+const dockOverride = ref<boolean | null>(null);
+
+const savedPromptVisible = computed(() =>
+    dockOverride.value ?? Boolean(store.selectedGroup || store.selectedImage)
+);
+// Only this session's groups matter here: prior-session groups live in the Library.
+const promptListVisible = computed(() => store.currentSessionGroups.length > 0);
+const historyVisible = computed(() => Boolean(store.selectedGroup));
+
+const toggleSavedPrompt = () => {
+    dockOverride.value = !savedPromptVisible.value;
+};
+
+// A new selection returns the dock to automatic visibility.
+watch([() => store.selectedGroup, () => store.selectedImage], () => {
+    dockOverride.value = null;
+});
 
 const themeOptions: { value: ThemePreference; label: string; icon: string }[] = [
     { value: 'system', label: 'System', icon: 'pi pi-desktop' },
     { value: 'light', label: 'Light', icon: 'pi pi-sun' },
     { value: 'dark', label: 'Dark', icon: 'pi pi-moon' },
 ];
-
-const priorImagesCount = computed(() =>
-    store.priorSessionGroups.reduce((sum, g) => sum + g.images.length, 0)
-);
 
 const workspaceStatus = computed(() => `Workspace: ${WORKSPACE_LABELS[nav.workspace]}`);
 
@@ -46,20 +61,6 @@ onMounted(async () => {
                 <span class="brand">Perchance T2I</span>
 
                 <AppNav v-model="nav.workspace" :library-count="store.totalImagesCount" />
-
-                <button type="button" class="mode-btn scratchpad-toggle"
-                    :class="{ active: scratchpadStore.isOpen || scratchpadStore.hasAnyActive }"
-                    :aria-pressed="scratchpadStore.isOpen"
-                    :aria-label="`Persistent scratchpad (${scratchpadStore.activeSummaryLabel})`"
-                    data-testid="header-scratchpad-btn" @click="scratchpadStore.toggleOpen()">
-                    <i class="pi pi-bookmark" aria-hidden="true"></i>
-                    <span>Scratchpad</span>
-                    <span class="sp-pill-badge tabular">{{ scratchpadStore.activeSummaryLabel }}</span>
-                </button>
-
-                <span v-if="store.totalImagesCount > 0" class="session-pill tabular">
-                    {{ priorImagesCount }} prior · {{ store.currentSessionImagesCount }} this session
-                </span>
             </div>
 
             <div class="header-right">
@@ -85,17 +86,30 @@ onMounted(async () => {
                 data-testid="workspace-create">
                 <div class="app-layout">
                     <!-- Left sidebar: Controls + Prompt List (vertical split) -->
-                    <div class="left-sidebar">
+                    <div class="left-sidebar" :class="{ 'prompt-list-hidden': !promptListVisible }">
                         <ControlPanel class="control-section" />
-                        <PromptList class="prompt-section" @open-browse="nav.setWorkspace('library')" />
+                        <PromptList v-show="promptListVisible" class="prompt-section"
+                            @open-browse="nav.setWorkspace('library')" />
                     </div>
 
-                    <!-- Main area: Scratchpad + Preview + Saved Prompt Dock + History -->
+                    <!-- Main area: compact summary bar + Preview + Saved Prompt Dock + History -->
                     <div class="main-area">
-                        <ScratchpadPanel />
+                        <div class="create-topbar">
+                            <ScratchpadSummary />
+                            <button type="button" class="topbar-btn" data-testid="saved-prompt-toggle"
+                                :aria-expanded="savedPromptVisible" aria-controls="saved-prompt-dock"
+                                :title="savedPromptVisible ? 'Hide saved prompt' : 'Show saved prompt'"
+                                @click="toggleSavedPrompt">
+                                <i class="pi pi-file" aria-hidden="true"></i>
+                                <span>{{ savedPromptVisible ? 'Hide saved prompt' : 'Show saved prompt' }}</span>
+                            </button>
+                        </div>
                         <ImagePreview class="preview-area" @open-browse="nav.setWorkspace('library')" />
-                        <SavedPromptDock />
-                        <HistoryPanel class="history-area" />
+                        <!-- v-show keeps these mounted: the dock holds live store subscriptions and
+                             HistoryPanel hosts the app's only ConfirmDialog. A second Toast host lives
+                             in ImagePreview. -->
+                        <SavedPromptDock v-show="savedPromptVisible" />
+                        <HistoryPanel v-show="historyVisible" class="history-area" />
                     </div>
                 </div>
             </section>
@@ -231,32 +245,6 @@ onMounted(async () => {
     display: none;
 }
 
-.sp-pill-badge {
-    padding: 0 0.34rem;
-    border-radius: 999px;
-    font-size: 0.63rem;
-    font-weight: 700;
-    letter-spacing: 0.01em;
-    color: var(--app-text-muted);
-    background: var(--app-elevated);
-    border: 1px solid var(--app-border);
-}
-
-.mode-btn.active .sp-pill-badge {
-    color: var(--app-accent-fg);
-    background: color-mix(in srgb, var(--app-text), transparent 80%);
-    border-color: transparent;
-}
-
-.session-pill {
-    font-size: 0.72rem;
-    color: var(--app-text-muted);
-    padding-left: 0.75rem;
-    border-left: 1px solid var(--app-border);
-    white-space: nowrap;
-    flex-shrink: 0;
-}
-
 .tabular {
     font-variant-numeric: tabular-nums;
 }
@@ -292,6 +280,11 @@ onMounted(async () => {
     border-right: 1px solid var(--app-border);
 }
 
+/* PromptList is v-show hidden when empty; collapse its grid row instead of leaving a gap. */
+.left-sidebar.prompt-list-hidden {
+    grid-template-rows: minmax(0, 1fr);
+}
+
 .control-section {
     padding: 0.65rem 0.75rem;
     border-bottom: 1px solid var(--app-border);
@@ -316,6 +309,47 @@ onMounted(async () => {
     overflow: hidden;
 }
 
+.create-topbar {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex-shrink: 0;
+    padding: 0.3rem 0.65rem;
+    border-bottom: 1px solid var(--app-border);
+    background: var(--app-bg);
+    min-width: 0;
+}
+
+.topbar-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    padding: 0.2rem 0.55rem;
+    border: 1px solid var(--app-border);
+    border-radius: 999px;
+    background: var(--app-panel);
+    color: var(--app-text);
+    font-size: 0.78rem;
+    font-weight: 500;
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+.topbar-btn:hover {
+    background: var(--app-elevated);
+}
+
+.topbar-btn:focus-visible {
+    outline: 2px solid var(--app-selected-border);
+    outline-offset: 2px;
+}
+
+.topbar-btn[aria-expanded="true"] {
+    border-color: var(--app-accent);
+    color: var(--app-accent);
+}
+
+
 .history-area {
     border-top: 1px solid var(--app-border);
     background: var(--app-sidebar);
@@ -323,14 +357,6 @@ onMounted(async () => {
 }
 
 @media (max-width: 1100px) {
-    .scratchpad-toggle span:not(.sp-pill-badge) {
-        display: none;
-    }
-
-    .session-pill {
-        display: none;
-    }
-
     .theme-btn span {
         display: none;
     }

@@ -516,6 +516,75 @@ describe('Library keyboard shortcuts only run in the Library workspace', () => {
     });
 });
 
+describe('Create declutter keeps secondary controls reachable', () => {
+    it('labels the provider selector as the image provider and never invents connection status', async () => {
+        const panel = mountWithPrime(ControlPanel);
+        await flushPromises();
+
+        expect(panel.get('label[for="image-provider"]').text()).toBe('Image provider');
+        expect(panel.text()).not.toMatch(/connected|latency|\b\d+\s*ms\b/i);
+    });
+
+    it('collapses negative, style and advanced controls while keeping every id mounted', async () => {
+        const store = useGeneratorStore();
+        store.config.negative = 'blurry';
+        const panel = mountWithPrime(ControlPanel);
+        await flushPromises();
+
+        const disclosures = panel.findAll('details');
+        const summaryTexts = disclosures.map((details) => details.get('summary').text());
+        expect(summaryTexts).toEqual(expect.arrayContaining(['Negative prompt', 'Style', 'Advanced settings']));
+        for (const details of disclosures) {
+            expect((details.element as HTMLDetailsElement).open).toBe(false);
+        }
+
+        for (const id of [
+            'negative-prompt-input',
+            'expand-negative-prompt-btn',
+            'clear-negative-prompt-btn',
+            'advanced-settings',
+        ]) {
+            expect(panel.find(`[data-testid="${id}"]`).exists(), id).toBe(true);
+        }
+        expect(panel.find('button.style-trigger-btn').exists()).toBe(true);
+        expect((panel.get('[data-testid="advanced-settings"]').element as HTMLDetailsElement).tagName).toBe('DETAILS');
+        expect(panel.find('[data-testid="improve-prompt-btn"]').exists()).toBe(true);
+    });
+
+    it('reveals the external-file inspector and strip-metadata toggle through the top-bar toggle', async () => {
+        const store = useGeneratorStore();
+        const group = makeGroup('declutter-dock');
+        group.images = [snapshotImage()];
+
+        const wrapper = mountWithPrime(App, { attachTo: document.body });
+        await flushPromises();
+
+        expect(wrapper.get('[data-testid="saved-prompt-dock"]').isVisible()).toBe(false);
+
+        const toggle = wrapper.get('[data-testid="saved-prompt-toggle"]');
+        await toggle.trigger('click');
+        await flushPromises();
+
+        expect(wrapper.get('[data-testid="saved-prompt-dock"]').isVisible()).toBe(true);
+        expect(wrapper.get('[data-testid="inspect-file-btn"]').isVisible()).toBe(true);
+
+        store.promptGroups = [group];
+        store.selectGroup(group);
+        store.selectedImage = group.images[0];
+        await flushPromises();
+
+        expect(wrapper.get('[data-testid="saved-prompt-dock"]').isVisible()).toBe(true);
+        expect(wrapper.get('[data-testid="saved-prompt-text"]').text()).toContain('portrait of a woman');
+
+        await wrapper.get('[data-testid="toggle-details"]').trigger('click');
+        await flushPromises();
+        expect(wrapper.get('[data-testid="dock-details"]').text()).toContain('Strip metadata on export');
+        expect(wrapper.find('#stripMetaExport').exists()).toBe(true);
+
+        wrapper.unmount();
+    });
+});
+
 describe('Shell containment at the supported window sizes', () => {
     it.each([
         [1280, 860],

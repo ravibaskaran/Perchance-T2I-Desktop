@@ -144,6 +144,11 @@ const storageSummary = computed(() => ({
 }));
 
 const openCreate = () => nav.setWorkspace('create');
+
+const onImprovementTextModelChange = (event: Event) => {
+    const target = event.target as HTMLInputElement | null;
+    freellmStore.setImprovementTextModel(target?.value ?? '');
+};
 </script>
 
 <template>
@@ -207,8 +212,8 @@ const openCreate = () => nav.setWorkspace('create');
                     <header class="pane-head">
                         <h1>Generation</h1>
                         <p class="pane-sub">
-                            Generation options stay with the Create workspace so provider-specific controls sit next to
-                            the prompt. This is a read-only summary of the current configuration.
+                            Image generation options stay with the Create workspace so provider-specific controls sit
+                            next to the prompt. The prompt-improvement text model is set here.
                         </p>
                     </header>
                     <dl class="summary-grid">
@@ -234,9 +239,35 @@ const openCreate = () => nav.setWorkspace('create');
                         <i class="pi pi-bolt" aria-hidden="true"></i>
                         Open Create
                     </button>
+                    <section class="improvement-block" aria-labelledby="settings-improvement-title">
+                        <h2 id="settings-improvement-title">Prompt improvement</h2>
+                        <div class="improvement-field">
+                            <label for="settings-improvement-text-model">Prompt improvement text model</label>
+                            <input id="settings-improvement-text-model" class="improvement-input" type="text"
+                                data-testid="settings-improvement-text-model"
+                                :value="freellmStore.improvementTextModel" placeholder="auto"
+                                aria-describedby="settings-improvement-hint" spellcheck="false" autocomplete="off"
+                                @change="onImprovementTextModelChange" />
+                        </div>
+                        <p id="settings-improvement-hint" class="pane-note">
+                            Text model used only by Improve prompt. It does not change your image provider or image
+                            model. Leave as auto for the service default.
+                        </p>
+                        <div class="improvement-actions">
+                            <button type="button" class="act-btn" data-testid="settings-improvement-reset"
+                                @click="freellmStore.setImprovementTextModel('auto')">
+                                <i class="pi pi-refresh" aria-hidden="true"></i>
+                                Reset to auto
+                            </button>
+                            <p class="improvement-effective" data-testid="settings-improvement-effective">
+                                Effective text model:
+                                <span class="tabular">{{ freellmStore.effectiveImprovementTextModel }}</span>
+                            </p>
+                        </div>
+                    </section>
                     <p class="pane-note">
-                        Provider, model, count, seed and advanced parameters are configured in Create and in provider
-                        settings. This page does not duplicate them.
+                        Provider, model, count, seed and advanced image parameters stay in Create and in provider
+                        settings. The text model above is the only prompt-improvement setting here.
                     </p>
                 </template>
 
@@ -558,6 +589,60 @@ const openCreate = () => nav.setWorkspace('create');
     display: flex;
     flex-wrap: wrap;
     gap: 0.5rem;
+}
+
+.improvement-block {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    max-width: 32rem;
+    padding: 0.85rem 0.9rem;
+    border: 1px solid var(--app-border);
+    border-radius: 10px;
+    background: var(--app-card);
+}
+
+.improvement-block h2 {
+    margin: 0;
+    font-size: 0.82rem;
+    font-weight: 650;
+}
+
+.improvement-field {
+    display: flex;
+    flex-direction: column;
+    gap: 0.3rem;
+}
+
+.improvement-field label {
+    font-size: 0.72rem;
+    font-weight: 600;
+    color: var(--app-text-muted);
+}
+
+.improvement-input {
+    width: 100%;
+    padding: 0.4rem 0.55rem;
+    border: 1px solid var(--app-border-strong);
+    border-radius: 6px;
+    background: var(--app-panel);
+    color: var(--app-text);
+    font-family: inherit;
+    font-size: 0.8rem;
+}
+
+.improvement-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.6rem;
+}
+
+.improvement-effective {
+    margin: 0;
+    font-size: 0.72rem;
+    color: var(--app-text-subtle);
+    overflow-wrap: anywhere;
 }
 
 @media (max-width: 900px) {

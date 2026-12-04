@@ -315,6 +315,31 @@ describe('Dark/Light/System theming, session isolation, and Browse Images UI', (
             vi.unstubAllGlobals();
         });
 
+        it('shows a concise empty stage with Open library and no fabricated counts', async () => {
+            const store = useGeneratorStore();
+            store.promptGroups = [makeGroup({ id: 'prior-empty', sessionId: 'previous-session' })];
+
+            const wrapper = mount(ImagePreview, {
+                global: {
+                    plugins: [PrimeVue],
+                    directives: { tooltip: Tooltip },
+                },
+            });
+            await nextTick();
+
+            expect(wrapper.find('[data-testid="preview-image"]').exists()).toBe(false);
+            expect(wrapper.get('.empty-title').text()).toBe('Your next image will appear here');
+            expect(wrapper.text()).not.toMatch(/\d/);
+            expect(wrapper.text()).not.toContain('Browse Previous Sessions');
+
+            const open = wrapper.get('[data-testid="preview-open-browse"]');
+            expect(open.text()).toBe('Open library');
+            await open.trigger('click');
+            expect(wrapper.emitted('open-browse')).toHaveLength(1);
+
+            wrapper.unmount();
+        });
+
         it('fits portrait, square, and landscape images to the live stage, then zoom resets to the fitted baseline', async () => {
             vi.stubGlobal('ResizeObserver', ResizeObserverStub);
             ResizeObserverStub.instances = [];

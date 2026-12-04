@@ -5,8 +5,11 @@ import { mount, flushPromises } from '@vue/test-utils';
 import PrimeVue from 'primevue/config';
 import Tooltip from 'primevue/tooltip';
 import App from '../../App.vue';
+import HistoryPanel from '../../components/HistoryPanel.vue';
+import ConfirmDialog from 'primevue/confirmdialog';
+import Toast from 'primevue/toast';
 import { localStoragePlugin } from '../persistencePlugin';
-import { useGeneratorStore } from '../../stores/generatorStore';
+import { useGeneratorStore, type PromptGroup } from '../../stores/generatorStore';
 import { useScratchpadStore } from '../../stores/scratchpadStore';
 import { useThemeStore } from '../../stores/themeStore';
 import { useNavigationStore } from '../../stores/navigationStore';
@@ -199,31 +202,278 @@ describe('Shell navigation across the four workspaces', () => {
         expect(theme.preference).toBe('system');
     });
 
-    it('keeps the header scratchpad pill toggling the Create tray with Off/Pos/active states', async () => {
-        const scratchpad = useScratchpadStore();
+    it('keeps the Create surface uncluttered on a fresh session', async () => {
+        const store = useGeneratorStore();
         const wrapper = mountApp();
         await flushPromises();
 
-        const pill = wrapper.get('[data-testid="header-scratchpad-btn"]');
-        expect(pill.text()).toContain('Off');
-        expect(pill.classes()).not.toContain('active');
+        // The concept nav has four destinations; the header pill is gone.
+        expect(wrapper.find('[data-testid="header-scratchpad-btn"]').exists()).toBe(false);
 
-        await pill.trigger('click');
+        const summary = wrapper.get('[data-testid="scratchpad-summary"]');
+        expect(summary.attributes('role')).toBe('group');
+        expect(summary.attributes('aria-label')).toBe('Scratchpad status');
+        expect(summary.text()).toContain('Scratchpad off (Off)');
+
+        const toggle = wrapper.get('[data-testid="saved-prompt-toggle"]');
+        expect(toggle.attributes('aria-expanded')).toBe('false');
+        expect(toggle.attributes('aria-controls')).toBe('saved-prompt-dock');
+
+        // Empty panels stay mounted (v-show) so their store subscriptions survive, but are hidden.
+        expect(wrapper.get('[data-testid="saved-prompt-dock"]').attributes('style')).toContain('display: none');
+        expect(wrapper.get('.prompt-section').attributes('style')).toContain('display: none');
+        expect(wrapper.get('.history-area').attributes('style')).toContain('display: none');
+        expect(wrapper.get('.left-sidebar').classes()).toContain('prompt-list-hidden');
+
+        // The scratchpad tray now lives only in the Scratchpad workspace.
+        expect(wrapper.get('.main-area').find('[data-testid="scratchpad-pos-input"]').exists()).toBe(false);
+        expect(store.promptGroups).toHaveLength(0);
+    });
+
+    it('hides every empty panel on a fresh Create even when prior sessions have images', async () => {
+        const store = useGeneratorStore();
+        const priorGroup: PromptGroup = {
+            id: 'prior-session-group',
+            sessionId: 'prior-session-uuid',
+            createdAt: new Date('2026-12-01T10:00:00Z'),
+            config: {
+                provider: 'proxy',
+                prompt: 'prior session harbour',
+                negative: '',
+                artStyle: 'No Style',
+                model: 'zimage',
+                guidanceScale: 7,
+                width: 1024,
+                height: 1024,
+                language: 'en',
+            },
+            images: [{
+                id: 'prior-session-image',
+                seed: 1234,
+                path: 'blob:prior-session',
+                createdAt: new Date('2026-12-01T10:00:00Z'),
+                status: 'completed',
+                likes: 0,
+            }],
+        };
+        store.promptGroups = [priorGroup];
+
+        const wrapper = mountApp();
         await flushPromises();
-        expect(scratchpad.isOpen).toBe(true);
 
-        // The tray still sits inside the Create main area, above the preview stage.
+        expect(store.priorSessionGroups).toHaveLength(1);
+        expect(store.currentSessionGroups).toHaveLength(0);
+        expect(store.selectedGroup).toBeNull();
+
+        // The three empty panels stay mounted for their subscriptions but render nothing visible.
+        expect(wrapper.get('[data-testid="saved-prompt-dock"]').attributes('style')).toContain('display: none');
+        expect(wrapper.get('.prompt-section').attributes('style')).toContain('display: none');
+        expect(wrapper.get('.history-area').attributes('style')).toContain('display: none');
+        expect(wrapper.get('.left-sidebar').classes()).toContain('prompt-list-hidden');
+
         const mainArea = wrapper.get('.main-area');
-        const posInput = mainArea.get('[data-testid="scratchpad-pos-input"]');
-        const preview = mainArea.get('.preview-area');
-        expect(posInput.element.compareDocumentPosition(preview.element) & Node.DOCUMENT_POSITION_FOLLOWING)
-            .toBeTruthy();
+        expect(mainArea.find('.create-topbar').exists()).toBe(true);
+        expect(mainArea.find('[data-testid="preview-open-browse"]').exists()).toBe(true);
+
+        // HistoryPanel still hosts the app's only ConfirmDialog and one Toast while hidden.
+        const history = wrapper.findComponent(HistoryPanel);
+        expect(history.exists()).toBe(true);
+        expect((history.element as HTMLElement).style.display).toBe('none');
+        expect(wrapper.findComponent(ConfirmDialog).exists()).toBe(true);
+        expect(wrapper.findComponent(Toast).exists()).toBe(true);
+
+        // Selecting a group reveals the history panel and the dock.
+        store.selectGroup(store.priorSessionGroups[0]);
+        await flushPromises();
+        expect(wrapper.get('.history-area').attributes('style') ?? '').not.toContain('display: none');
+        expect(wrapper.get('[data-testid="saved-prompt-dock"]').attributes('style') ?? '')
+            .not.toContain('display: none');
+
+        // Clearing the selection hides them again.
+        store.startFreshCreateSession();
+        await flushPromises();
+        expect(wrapper.get('.history-area').attributes('style')).toContain('display: none');
+        expect(wrapper.get('[data-testid="saved-prompt-dock"]').attributes('style')).toContain('display: none');
+
+        // The top-bar toggle still opens the external-file inspector with no selection.
+        await wrapper.get('[data-testid="saved-prompt-toggle"]').trigger('click');
+        await flushPromises();
+        expect(wrapper.get('[data-testid="saved-prompt-dock"]').attributes('style') ?? '')
+            .not.toContain('display: none');
+        expect(wrapper.get('[data-testid="inspect-file-btn"]').isVisible()).toBe(true);
+
+        // The strip-on-export toggle is reachable once a saved prompt is inspected.
+        store.selectGroup(store.priorSessionGroups[0]);
+        await flushPromises();
+        await wrapper.get('[data-testid="toggle-details"]').trigger('click');
+        await flushPromises();
+        expect(wrapper.get('[data-testid="dock-details"]').text()).toContain('Strip metadata on export');
+        expect(wrapper.find('#stripMetaExport').exists()).toBe(true);
+    });
+
+    it('opens the saved prompt dock from the top bar and auto-shows it for a selected image', async () => {
+        const store = useGeneratorStore();
+        const wrapper = mountApp();
+        await flushPromises();
+
+        const toggle = wrapper.get('[data-testid="saved-prompt-toggle"]');
+        await toggle.trigger('click');
+        await flushPromises();
+        expect(toggle.attributes('aria-expanded')).toBe('true');
+        expect(wrapper.get('[data-testid="saved-prompt-dock"]').isVisible()).toBe(true);
+        expect(wrapper.find('[data-testid="inspect-file-btn"]').exists()).toBe(true);
+
+        await toggle.trigger('click');
+        await flushPromises();
+        expect(wrapper.get('[data-testid="saved-prompt-dock"]').attributes('style')).toContain('display: none');
+
+        const group = store.findOrCreateGroup({
+            provider: 'proxy',
+            prompt: 'selected image prompt',
+            negative: '',
+            artStyle: 'No Style',
+            model: 'zimage',
+            guidanceScale: 7,
+            width: 1024,
+            height: 1024,
+            language: 'en',
+        });
+        store.addImageToGroup(group.id, {
+            id: 'selection-img-1',
+            seed: 4242,
+            path: 'blob:selection-1',
+            createdAt: new Date(),
+            status: 'completed',
+            likes: 0,
+        });
+        store.selectGroup(group);
+        await flushPromises();
+
+        expect(wrapper.get('[data-testid="saved-prompt-dock"]').isVisible()).toBe(true);
+        expect(wrapper.get('[data-testid="saved-prompt-toggle"]').attributes('aria-expanded')).toBe('true');
+    });
+
+    it('toggles the saved prompt dock with a selection and resets the override on selection change', async () => {
+        const store = useGeneratorStore();
+        const wrapper = mountApp();
+        await flushPromises();
+
+        const group = store.findOrCreateGroup({
+            provider: 'proxy',
+            prompt: 'selected dock prompt',
+            negative: '',
+            artStyle: 'No Style',
+            model: 'zimage',
+            guidanceScale: 7,
+            width: 1024,
+            height: 1024,
+            language: 'en',
+        });
+        store.addImageToGroup(group.id, {
+            id: 'dock-toggle-img-1',
+            seed: 5150,
+            path: 'blob:dock-toggle-1',
+            createdAt: new Date(),
+            status: 'completed',
+            likes: 0,
+        });
+        store.selectGroup(group);
+        await flushPromises();
+
+        const toggle = wrapper.get('[data-testid="saved-prompt-toggle"]');
+        const dock = () => wrapper.get('[data-testid="saved-prompt-dock"]');
+        expect(dock().isVisible()).toBe(true);
+        expect(toggle.attributes('aria-expanded')).toBe('true');
+        expect(toggle.text()).toContain('Hide saved prompt');
+
+        // With a selection the toggle now genuinely hides the dock, not just a flag.
+        // Detached mounts make jsdom's computed style ignore v-show, so assert the rendered style
+        // exactly as the existing hidden-panel tests in this file do.
+        await toggle.trigger('click');
+        await flushPromises();
+        expect(wrapper.get('[data-testid="saved-prompt-dock"]').attributes('style')).toContain('display: none');
+        expect(toggle.attributes('aria-expanded')).toBe('false');
+        expect(toggle.text()).toContain('Show saved prompt');
+
+        await toggle.trigger('click');
+        await flushPromises();
+        expect(wrapper.get('[data-testid="saved-prompt-dock"]').attributes('style') ?? '')
+            .not.toContain('display: none');
+        expect(toggle.attributes('aria-expanded')).toBe('true');
+
+        // Clearing the selection drops the explicit override and returns to automatic (hidden).
+        store.startFreshCreateSession();
+        await flushPromises();
+        expect(wrapper.get('[data-testid="saved-prompt-dock"]').attributes('style')).toContain('display: none');
+        expect(toggle.attributes('aria-expanded')).toBe('false');
+
+        // A later selection auto-shows it again: no stale override survived the reset.
+        store.selectGroup(group);
+        await flushPromises();
+        expect(wrapper.get('[data-testid="saved-prompt-dock"]').attributes('style') ?? '')
+            .not.toContain('display: none');
+        expect(toggle.attributes('aria-expanded')).toBe('true');
+    });
+
+    it('summarises the scratchpad and sends Edit to the Scratchpad workspace without changing it', async () => {
+        const scratchpad = useScratchpadStore();
+        const nav = useNavigationStore();
+        const wrapper = mountApp();
+        await flushPromises();
+
+        const summary = wrapper.get('[data-testid="scratchpad-summary"]');
+        expect(summary.text()).toContain('Scratchpad off (Off)');
 
         scratchpad.positiveText = 'golden hour';
+        scratchpad.negativeText = 'watermark';
         await flushPromises();
-        const activePill = wrapper.get('[data-testid="header-scratchpad-btn"]');
-        expect(activePill.classes()).toContain('active');
-        expect(activePill.text()).toContain('Pos');
+        expect(summary.text()).toContain('Scratchpad on (Pos+Neg)');
+        expect(scratchpad.isOpen).toBe(false);
+
+        await wrapper.get('[data-testid="scratchpad-edit-btn"]').trigger('click');
+        await flushPromises();
+        expect(nav.workspace).toBe('scratchpad');
+
+        // Reading and navigating never mutate the stored context.
+        expect(scratchpad.positiveText).toBe('golden hour');
+        expect(scratchpad.negativeText).toBe('watermark');
+        expect(scratchpad.positiveEnabled).toBe(true);
+        expect(scratchpad.negativeEnabled).toBe(true);
+        expect(scratchpad.placement).toBe('append');
+        expect(scratchpad.isOpen).toBe(false);
+    });
+
+    it('shows the prompt list and previous outputs once the session has groups, restoring the split grid', async () => {
+        const store = useGeneratorStore();
+        const wrapper = mountApp();
+        await flushPromises();
+
+        const group = store.findOrCreateGroup({
+            provider: 'proxy',
+            prompt: 'quiet harbour at dawn',
+            negative: 'blurry',
+            artStyle: 'No Style',
+            model: 'zimage',
+            guidanceScale: 7,
+            width: 1024,
+            height: 1024,
+            language: 'en',
+        });
+        store.addImageToGroup(group.id, {
+            id: 'history-img-1',
+            seed: 777,
+            path: 'blob:history-1',
+            createdAt: new Date(),
+            status: 'completed',
+            likes: 0,
+        });
+        await flushPromises();
+
+        expect(wrapper.get('.left-sidebar').classes()).not.toContain('prompt-list-hidden');
+        expect(wrapper.get('.prompt-section').attributes('style') ?? '').not.toContain('display: none');
+        expect(wrapper.get('.prompt-section').text()).toContain('quiet harbour at dawn');
+        expect(wrapper.get('.history-area').attributes('style') ?? '').not.toContain('display: none');
+        expect(wrapper.get('.history-area').text()).toContain('Previous outputs');
     });
 
     it('never starts a generation when navigating between workspaces', async () => {

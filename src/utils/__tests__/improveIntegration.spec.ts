@@ -97,6 +97,28 @@ function joinedMessages(request: WireRequest): string {
     return request.messages.map((message) => message.content).join('\n---\n');
 }
 
+function normalizedText(value: string): string {
+    return value.replace(/\s+/g, ' ').trim();
+}
+
+/** First click on Improve prompt: it must only open the disclosure, never send. */
+async function openFirstUseGate(panel: VueWrapper): Promise<void> {
+    await panel.get('[data-testid="improve-prompt-btn"]').trigger('click');
+    await flushPromises();
+}
+
+/** Accept the first-use disclosure so the deferred request runs. */
+async function confirmFirstUseGate(panel: VueWrapper): Promise<void> {
+    await panel.get('[data-testid="improve-continue-btn"]').trigger('click');
+    await flushPromises();
+}
+
+/** Reach a request on a fresh mount: pass the transient gate, then send. */
+async function improveOnce(panel: VueWrapper): Promise<void> {
+    await openFirstUseGate(panel);
+    await confirmFirstUseGate(panel);
+}
+
 function deferred<T>() {
     let resolve!: (value: T) => void;
     let reject!: (reason?: unknown) => void;
@@ -170,14 +192,108 @@ function seedSensitiveFixtures(): void {
     localStorage.setItem('fixture', JSON.stringify({ token: FAKE_TOKEN, endpoint: FAKE_ENDPOINT, image: IMAGE_MARKER }));
 }
 
+describe('Improve prompt: first-use disclosure gate', () => {
+    it('sends nothing on the first click and exactly one request from Continue', async () => {
+        seedSensitiveFixtures();
+        const panel = mountPanel();
+        await flushPromises();
+
+        await openFirstUseGate(panel);
+
+        expect(improveRequests()).toHaveLength(0);
+        expect(panel.find('[data-testid="prompt-review-panel"]').exists()).toBe(false);
+
+        const region = panel.get('[data-testid="improve-ai-info"]');
+        expect(region.attributes('role')).toBe('region');
+        expect(region.attributes('aria-label')).toBe('AI information');
+        expect(panel.get('[data-testid="improve-continue-btn"]').text()).toContain('Continue and improve');
+
+        await confirmFirstUseGate(panel);
+
+        expect(improveRequests()).toHaveLength(1);
+        // Closed now, but still mounted so the toggle's aria-controls keeps resolving.
+        expect(panel.find('[data-testid="improve-ai-info"]').exists()).toBe(true);
+        expect(panel.get('[data-testid="improve-ai-info"]').isVisible()).toBe(false);
+        expect(panel.find('[data-testid="prompt-review-panel"]').exists()).toBe(true);
+    });
+
+    it('keeps AI info available before, during and after the first request', async () => {
+        seedSensitiveFixtures();
+        const panel = mountPanel();
+        await flushPromises();
+
+        const toggle = panel.get('[data-testid="improve-ai-info-btn"]');
+        expect(toggle.attributes('aria-expanded')).toBe('false');
+        expect(toggle.attributes('aria-controls')).toBe('iph-ai-info');
+        // Mounted but hidden, so the controlled id always resolves.
+        expect(panel.find('#iph-ai-info').exists()).toBe(true);
+        expect(panel.get('[data-testid="improve-ai-info"]').isVisible()).toBe(false);
+
+        await toggle.trigger('click');
+        await flushPromises();
+        expect(toggle.attributes('aria-expanded')).toBe('true');
+        expect(panel.find('[data-testid="improve-ai-info"]').exists()).toBe(true);
+        expect(panel.get('[data-testid="improve-ai-info"]').isVisible()).toBe(true);
+        expect(improveRequests()).toHaveLength(0);
+
+        await panel.get('[data-testid="improve-ai-info-close"]').trigger('click');
+        await flushPromises();
+        expect(toggle.attributes('aria-expanded')).toBe('false');
+        expect(panel.find('[data-testid="improve-ai-info"]').exists()).toBe(true);
+        expect(panel.get('[data-testid="improve-ai-info"]').isVisible()).toBe(false);
+        expect(improveRequests()).toHaveLength(0);
+
+        await improveOnce(panel);
+        expect(improveRequests()).toHaveLength(1);
+
+        await toggle.trigger('click');
+        await flushPromises();
+        expect(panel.find('[data-testid="improve-ai-info"]').exists()).toBe(true);
+        expect(panel.find('[data-testid="improve-continue-btn"]').exists()).toBe(false);
+        expect(improveRequests()).toHaveLength(1);
+
+        await panel.get('[data-testid="improve-ai-info"]').trigger('keydown', { key: 'Escape' });
+        await flushPromises();
+        expect(panel.find('[data-testid="improve-ai-info"]').exists()).toBe(true);
+        expect(panel.get('[data-testid="improve-ai-info"]').isVisible()).toBe(false);
+        expect(toggle.attributes('aria-expanded')).toBe('false');
+        expect(improveRequests()).toHaveLength(1);
+    });
+
+    it('cancels on close or Escape without sending and leaves the draft intact', async () => {
+        seedSensitiveFixtures();
+        const store = useGeneratorStore();
+        const draft = store.config.prompt;
+        const panel = mountPanel();
+        await flushPromises();
+
+        await openFirstUseGate(panel);
+        await panel.get('[data-testid="improve-ai-info-close"]').trigger('click');
+        await flushPromises();
+        expect(improveRequests()).toHaveLength(0);
+        expect(store.config.prompt).toBe(draft);
+
+        await openFirstUseGate(panel);
+        expect(panel.find('[data-testid="improve-continue-btn"]').exists()).toBe(true);
+        await panel.get('[data-testid="improve-ai-info"]').trigger('keydown', { key: 'Escape' });
+        await flushPromises();
+        expect(improveRequests()).toHaveLength(0);
+        expect(store.config.prompt).toBe(draft);
+
+        await openFirstUseGate(panel);
+        await confirmFirstUseGate(panel);
+        expect(improveRequests()).toHaveLength(1);
+        expect(store.config.prompt).toBe(draft);
+    });
+});
+
 describe('Improve prompt: outbound request', () => {
     it('sends exactly one request carrying only baseUrl, textModel, two messages and requestId', async () => {
         seedSensitiveFixtures();
         const panel = mountPanel();
         await flushPromises();
 
-        await panel.get('[data-testid="improve-prompt-btn"]').trigger('click');
-        await flushPromises();
+        await improveOnce(panel);
 
         const requests = improveRequests();
         expect(requests).toHaveLength(1);
@@ -200,35 +316,100 @@ describe('Improve prompt: outbound request', () => {
         ]) {
             expect(payload).not.toContain(marker);
         }
+        expect(joinedMessages(request)).not.toContain('freellm.internal.test');
         expect(joinedMessages(request)).toContain('a lighthouse on a cliff at dusk');
         expect(joinedMessages(request)).toContain('provider: proxy');
     });
 
-    it('uses the configured base URL and shows its host, never the default', async () => {
+    it('shows the configured host in AI info and in the review, never the default', async () => {
         seedSensitiveFixtures();
         const freellm = useFreellmStore();
         const panel = mountPanel();
         await flushPromises();
 
         expect(freellm.endpointHost).toBe('freellm.internal.test');
-        const disclosure = panel.get('[data-testid="improve-disclosure"]').text();
-        expect(disclosure).toContain('freellm.internal.test');
-        expect(disclosure).toContain('Scratchpad');
-        expect(disclosure).toContain('FreeLLM key is sent to this host in an authorization header');
-        expect(disclosure).not.toContain('caliverse.com');
 
-        await panel.get('[data-testid="improve-prompt-btn"]').trigger('click');
+        await panel.get('[data-testid="improve-ai-info-btn"]').trigger('click');
         await flushPromises();
+        const info = normalizedText(panel.get('[data-testid="improve-ai-info-text"]').text());
+        expect(info).toContain('freellm.internal.test');
+        expect(info).toContain('/v1/chat/completions');
+        expect(info).not.toContain('freellm.internal.test/v1/chat/completions');
+        expect(info).not.toContain('caliverse.com');
+
+        await improveOnce(panel);
 
         expect(lastRequest().baseUrl).toBe('https://freellm.internal.test');
-        expect(panel.get('[data-testid="prompt-review-disclosure"]').text()).toContain('freellm.internal.test');
+        expect(normalizedText(panel.get('[data-testid="prompt-review-disclosure"]').text())).toContain(
+            'freellm.internal.test',
+        );
     });
 
-    it('keeps the text model independent of the image provider and model', async () => {
+    it('states the destination, transmitted fields, Authorization header and the limits', async () => {
+        seedSensitiveFixtures();
+        const panel = mountPanel();
+        await flushPromises();
+        await panel.get('[data-testid="improve-ai-info-btn"]').trigger('click');
+        await flushPromises();
+
+        const info = normalizedText(panel.get('[data-testid="improve-ai-info-text"]').text());
+        for (const claim of [
+            'freellm.internal.test',
+            '/v1/chat/completions',
+            'Authorization header',
+            'fixed system instruction',
+            'positive draft',
+            "image-target label (provider and model family, or 'unknown')",
+            'prompt-profile guidance',
+            'model, stream and max_tokens',
+            'scratchpad',
+            'negative prompt',
+            'endpoint URLs are not included',
+            'does not change the image provider or model',
+            'does not generate an image',
+        ]) {
+            expect(info).toContain(claim);
+        }
+        expect(info).not.toContain('holds only');
+
+        const lowered = info.toLowerCase();
+        for (const falseClaim of [
+            'credentials are not sent',
+            'secrets are not sent',
+            'secrets are never transmitted',
+            'key is not sent',
+            'key never leaves',
+            'never leaves your device',
+            'no data leaves',
+            'no secrets',
+            'nothing is sent',
+        ]) {
+            expect(lowered).not.toContain(falseClaim);
+        }
+
+        await confirmFirstUseGate(panel);
+        const wire = joinedMessages(lastRequest());
+        expect(wire).toContain('Positive draft:\na lighthouse on a cliff at dusk');
+        expect(wire).toContain('Verified profile guidance:');
+        expect(wire).toContain('Image target: provider: proxy; model: Community proxy worker');
+        for (const excluded of [
+            SCRATCHPAD_MARKER,
+            NEGATIVE_MARKER,
+            STYLE_MARKER,
+            HISTORY_MARKER,
+            'data:image/png',
+            'freellm.internal.test',
+        ]) {
+            expect(wire).not.toContain(excluded);
+        }
+    });
+
+    it('sends the effective Settings text model, including ids with / and @, without touching image state', async () => {
         seedSensitiveFixtures();
         const store = useGeneratorStore();
         const freellm = useFreellmStore();
         const scratchpad = useScratchpadStore();
+        const generateSpy = vi.spyOn(store, 'generate');
         const before = {
             provider: store.config.provider,
             model: store.config.model,
@@ -237,28 +418,42 @@ describe('Improve prompt: outbound request', () => {
             effectiveModelId: freellm.effectiveModelId,
         };
 
+        freellm.setImprovementTextModel('meta-llama/Llama-3.1-8B-Instruct@2026-11');
         const panel = mountPanel();
         await flushPromises();
+        await improveOnce(panel);
 
-        const input = panel.get('[data-testid="improve-text-model"]');
-        expect((input.element as HTMLInputElement).value).toBe('auto');
-        await input.setValue('meta-llama/llama-3.1-8b-instruct');
-
-        await panel.get('[data-testid="improve-prompt-btn"]').trigger('click');
-        await flushPromises();
-
-        expect(lastRequest().textModel).toBe('meta-llama/llama-3.1-8b-instruct');
+        expect(lastRequest().textModel).toBe('meta-llama/Llama-3.1-8B-Instruct@2026-11');
+        expect(lastRequest().textModel).toBe(freellm.effectiveImprovementTextModel);
         expect(store.config.provider).toBe(before.provider);
         expect(store.config.model).toBe(before.model);
         expect(store.config.negative).toBe(before.negative);
         expect(scratchpad.positiveText).toBe(before.scratchpad);
         expect(freellm.effectiveModelId).toBe(before.effectiveModelId);
+        expect(generateSpy).not.toHaveBeenCalled();
+        expect(invokeMock.mock.calls.filter(([cmd]) => /generate/i.test(String(cmd)))).toHaveLength(0);
 
+        // Product decision: the Settings value persists; secrets, bearer tokens and auth headers never do.
+        localStorage.removeItem('fixture');
+        expect(localStorage.getItem('freellm')).toContain(
+            '"improvementTextModel":"meta-llama/Llama-3.1-8B-Instruct@2026-11"',
+        );
         for (let index = 0; index < localStorage.length; index += 1) {
-            const key = localStorage.key(index);
-            expect(String(localStorage.getItem(key ?? ''))).not.toContain('meta-llama/llama-3.1-8b-instruct');
+            const key = localStorage.key(index) ?? '';
+            const value = String(localStorage.getItem(key) ?? '');
+            expect(value).not.toMatch(/authorization/i);
+            expect(value).not.toMatch(/bearer\s/i);
+            expect(value).not.toContain(FAKE_TOKEN);
+            expect(value).not.toMatch(/sk-[A-Za-z0-9]/);
         }
-        expect(invokeMock.mock.calls.every(([cmd]) => !/generate/i.test(String(cmd)))).toBe(true);
+
+        // A control character makes the getter fall back; the wiring follows the getter, not the raw field.
+        freellm.improvementTextModel = 'bad\nmodel';
+        expect(freellm.effectiveImprovementTextModel).toBe('auto');
+        await panel.get('[data-testid="improve-prompt-btn"]').trigger('click');
+        await flushPromises();
+        expect(improveRequests()).toHaveLength(2);
+        expect(lastRequest().textModel).toBe('auto');
     });
 });
 
@@ -273,8 +468,7 @@ describe('Improve prompt: applying and dismissing', () => {
         const panel = mountPanel();
         await flushPromises();
 
-        await panel.get('[data-testid="improve-prompt-btn"]').trigger('click');
-        await flushPromises();
+        await improveOnce(panel);
 
         const use = panel.get('[data-testid="prompt-review-use"]');
         expect(use.attributes('disabled')).toBeUndefined();
@@ -304,8 +498,7 @@ describe('Improve prompt: applying and dismissing', () => {
             const panel = mountPanel();
             await flushPromises();
 
-            await panel.get('[data-testid="improve-prompt-btn"]').trigger('click');
-            await flushPromises();
+            await improveOnce(panel);
             await panel.get(`[data-testid="${testId}"]`).trigger('click');
             await flushPromises();
 
@@ -325,8 +518,7 @@ describe('Improve prompt: applying and dismissing', () => {
         const panel = mountPanel();
         await flushPromises();
 
-        await panel.get('[data-testid="improve-prompt-btn"]').trigger('click');
-        await flushPromises();
+        await improveOnce(panel);
 
         const alert = panel.get('[data-testid="prompt-review-error"]');
         expect(alert.attributes('role')).toBe('alert');
@@ -344,8 +536,7 @@ describe('Improve prompt: applying and dismissing', () => {
         const panel = mountPanel();
         await flushPromises();
 
-        await panel.get('[data-testid="improve-prompt-btn"]').trigger('click');
-        await flushPromises();
+        await improveOnce(panel);
         expect(panel.get('[data-testid="prompt-review-error"]').text()).toContain('no suggestion');
         wrapper?.unmount();
 
@@ -354,8 +545,7 @@ describe('Improve prompt: applying and dismissing', () => {
         };
         const second = mountPanel();
         await flushPromises();
-        await second.get('[data-testid="improve-prompt-btn"]').trigger('click');
-        await flushPromises();
+        await improveOnce(second);
 
         expect(second.get('[data-testid="prompt-review-error"]').text()).toContain('timed out');
         expect(store.config.prompt).toBe(draft);
@@ -364,8 +554,7 @@ describe('Improve prompt: applying and dismissing', () => {
 
 describe('Improve prompt: staleness and late responses', () => {
     async function reachReview(panel: VueWrapper): Promise<void> {
-        await panel.get('[data-testid="improve-prompt-btn"]').trigger('click');
-        await flushPromises();
+        await improveOnce(panel);
     }
 
     it('invalidates a completed suggestion when the draft changes', async () => {
@@ -432,7 +621,7 @@ describe('Improve prompt: staleness and late responses', () => {
 
         const panel = mountPanel();
         await flushPromises();
-        await panel.get('[data-testid="improve-prompt-btn"]').trigger('click');
+        await improveOnce(panel);
         await nextTick();
         const requestIdOne = lastRequest().requestId;
 
@@ -469,7 +658,7 @@ describe('Improve prompt: staleness and late responses', () => {
 
         const panel = mountPanel();
         await flushPromises();
-        await panel.get('[data-testid="improve-prompt-btn"]').trigger('click');
+        await improveOnce(panel);
         await nextTick();
         const requestId = lastRequest().requestId;
 
@@ -485,7 +674,7 @@ describe('Improve prompt: staleness and late responses', () => {
 });
 
 describe('Improve prompt: accessibility and geometry', () => {
-    it('labels the Improve button and text-model input and explains what is sent', async () => {
+    it('exposes a compact AI info toggle instead of a text-model field or a permanent disclosure', async () => {
         seedSensitiveFixtures();
         const panel = mountPanel();
         await flushPromises();
@@ -494,13 +683,33 @@ describe('Improve prompt: accessibility and geometry', () => {
         expect(button.text()).toContain('Improve prompt');
         expect(button.attributes('type')).toBe('button');
 
-        const input = panel.get('[data-testid="improve-text-model"]');
-        const label = panel.get('label[for="iph-text-model"]');
-        expect(label.text()).toBe('Text model');
-        expect(input.attributes('aria-describedby')).toBe('iph-model-hint');
-        expect(panel.get('#iph-model-hint').text()).toContain('Any catalog text-model id');
-        expect(panel.get('[data-testid="improve-disclosure"]').text()).toContain('not included in the prompt');
-        expect(panel.get('[data-testid="improve-disclosure"]').text()).toContain('authorization header');
+        expect(panel.find('[data-testid="improve-text-model"]').exists()).toBe(false);
+        expect(panel.find('#iph-text-model').exists()).toBe(false);
+        expect(panel.find('label[for="iph-text-model"]').exists()).toBe(false);
+        expect(panel.find('#iph-model-hint').exists()).toBe(false);
+        expect(panel.find('[data-testid="improve-disclosure"]').exists()).toBe(false);
+        expect(hostSource).not.toContain('improve-text-model');
+        expect(hostSource).not.toContain('iph-model-hint');
+
+        const infoButton = panel.get('[data-testid="improve-ai-info-btn"]');
+        expect(infoButton.text()).toContain('AI info');
+        expect(infoButton.attributes('type')).toBe('button');
+        expect(infoButton.attributes('aria-expanded')).toBe('false');
+        expect(infoButton.attributes('aria-controls')).toBe('iph-ai-info');
+
+        await infoButton.trigger('click');
+        await flushPromises();
+
+        const region = panel.get('[data-testid="improve-ai-info"]');
+        expect(region.attributes('id')).toBe('iph-ai-info');
+        expect(region.attributes('role')).toBe('region');
+        expect(region.attributes('aria-label')).toBe('AI information');
+        expect(infoButton.attributes('aria-expanded')).toBe('true');
+
+        expect(hostSource).not.toContain('role="dialog"');
+        expect(hostSource).not.toContain('aria-modal');
+        expect(hostSource).not.toContain('v-html');
+        expect(hostSource).not.toContain('innerHTML');
     });
 
     it('moves focus into the review and back to Improve on Escape', async () => {
@@ -510,8 +719,11 @@ describe('Improve prompt: accessibility and geometry', () => {
         const button = panel.get('[data-testid="improve-prompt-btn"]');
         (button.element as HTMLButtonElement).focus();
 
-        await button.trigger('click');
-        await flushPromises();
+        await openFirstUseGate(panel);
+        await nextTick();
+        expect(document.activeElement).toBe(panel.get('[data-testid="improve-continue-btn"]').element);
+
+        await confirmFirstUseGate(panel);
         await nextTick();
 
         const region = panel.get('[data-testid="prompt-review-panel"]');
@@ -537,8 +749,7 @@ describe('Improve prompt: accessibility and geometry', () => {
         });
         const panel = mountPanel();
         await flushPromises();
-        await panel.get('[data-testid="improve-prompt-btn"]').trigger('click');
-        await flushPromises();
+        await improveOnce(panel);
 
         const textarea = panel.get('[data-testid="prompt-review-suggestion"]').element as HTMLTextAreaElement;
         expect(textarea.value).toContain('<img src=x');
@@ -553,8 +764,7 @@ describe('Improve prompt: accessibility and geometry', () => {
         seedSensitiveFixtures();
         const panel = mountPanel();
         await flushPromises();
-        await panel.get('[data-testid="improve-prompt-btn"]').trigger('click');
-        await flushPromises();
+        await improveOnce(panel);
 
         expect(panel.find('[data-testid="generate-btn"]').exists()).toBe(true);
         expect(panel.get('.action-dock').element.contains(panel.get('[data-testid="generate-btn"]').element)).toBe(true);

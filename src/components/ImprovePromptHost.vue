@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, ref, watch, type ComponentPublicInstance } from 'vue';
 import Button from 'primevue/button';
 import { useGeneratorStore } from '../stores/generatorStore';
 import { useFreellmStore } from '../stores/freellmStore';
@@ -15,17 +15,21 @@ import PromptReviewPanel from './PromptReviewPanel.vue';
 const store = useGeneratorStore();
 const freellmStore = useFreellmStore();
 
-/** FreeLLM text model for the rewrite. Independent of the image provider/model and never persisted. */
-// why free text: the freellm_list_text_models catalog consumer is deliberately deferred, so no live listing is fetched here.
-const textModel = ref('auto');
 const panelOpen = ref(false);
 const stale = ref(false);
 const targetLabel = ref('');
 const profileLabel = ref('');
 
+/** Transient first-use gate: the first click discloses the request instead of sending it. Never persisted. */
+const firstUsePending = ref(true);
+const aiInfoOpen = ref(false);
+const improveBtn = ref<ComponentPublicInstance | null>(null);
+const aiInfoBtn = ref<ComponentPublicInstance | null>(null);
+const continueBtn = ref<ComponentPublicInstance | null>(null);
+
 const machine = createImprovementMachine({
     baseUrl: () => freellmStore.baseUrl,
-    textModel: () => textModel.value,
+    textModel: () => freellmStore.effectiveImprovementTextModel,
 });
 
 const snap = ref<ImprovementSnapshot>(machine.getSnapshot());
@@ -47,7 +51,28 @@ watch(live, (current) => {
 
 const panelError = computed(() => (stale.value ? '' : snap.value.error));
 
-async function improve(): Promise<void> {
+async function openAiInfo(): Promise<void> {
+    aiInfoOpen.value = true;
+    if (!firstUsePending.value) return;
+    await nextTick();
+    continueBtn.value?.$el?.focus();
+}
+
+function closeAiInfo(): void {
+    if (!aiInfoOpen.value) return;
+    aiInfoOpen.value = false;
+    aiInfoBtn.value?.$el?.focus();
+}
+
+async function toggleAiInfo(): Promise<void> {
+    if (aiInfoOpen.value) {
+        closeAiInfo();
+        return;
+    }
+    await openAiInfo();
+}
+
+async function runImprovement(): Promise<void> {
     stale.value = false;
     panelOpen.value = true;
     const target = resolveActiveImageTarget();
@@ -58,6 +83,29 @@ async function improve(): Promise<void> {
     sync();
     await pending;
     sync();
+}
+
+async function improve(): Promise<void> {
+    // The first click only discloses; nothing leaves the app until Continue is pressed.
+    if (firstUsePending.value) {
+        stale.value = false;
+        await openAiInfo();
+        return;
+    }
+    await runImprovement();
+}
+
+async function continueAndImprove(): Promise<void> {
+    if (!firstUsePending.value) return;
+    firstUsePending.value = false;
+    aiInfoOpen.value = false;
+    // Focus Improve so the review panel captures it and returns focus there on close.
+    improveBtn.value?.$el?.focus();
+    await runImprovement();
+}
+
+function onEscape(): void {
+    closeAiInfo();
 }
 
 function onUse(value: string): void {
@@ -81,9 +129,10 @@ onBeforeUnmount(() => machine.close());
 </script>
 
 <template>
-    <div class="iph">
+    <div class="iph" @keydown.esc="onEscape">
         <div class="iph-bar">
             <Button
+                ref="improveBtn"
                 label="Improve prompt"
                 icon="pi pi-sparkles"
                 severity="secondary"
@@ -94,29 +143,72 @@ onBeforeUnmount(() => machine.close());
                 :loading="snap.state === 'requesting'"
                 @click="improve"
             />
-            <label class="iph-model-label" for="iph-text-model">Text model</label>
-            <input
-                id="iph-text-model"
-                v-model="textModel"
-                class="iph-model-input"
-                type="text"
-                spellcheck="false"
-                autocomplete="off"
-                placeholder="auto"
-                aria-describedby="iph-model-hint"
-                data-testid="improve-text-model"
+            <Button
+                ref="aiInfoBtn"
+                label="AI info"
+                icon="pi pi-info-circle"
+                severity="secondary"
+                text
+                size="small"
+                type="button"
+                data-testid="improve-ai-info-btn"
+                aria-controls="iph-ai-info"
+                :aria-expanded="aiInfoOpen ? 'true' : 'false'"
+                @click="toggleAiInfo"
             />
         </div>
-        <p id="iph-model-hint" class="iph-hint">
-            FreeLLM text model for the rewrite. Any catalog text-model id may be entered; the image
-            provider and model below are not changed.
-        </p>
-        <p class="iph-disclosure" data-testid="improve-disclosure">
-            Improve prompt sends your positive draft and the selected image-model context (a safe
-            provider and model label) to {{ freellmStore.endpointHost }}. Scratchpad, negative
-            prompt, styles, images, history and endpoint details are not included in the prompt. Your saved
-            FreeLLM key is sent to this host in an authorization header.
-        </p>
+
+        <section
+            v-show="aiInfoOpen"
+            id="iph-ai-info"
+            class="iph-ai-info"
+            role="region"
+            aria-label="AI information"
+            data-testid="improve-ai-info"
+            @keydown.esc.stop.prevent="closeAiInfo"
+        >
+            <header class="iph-ai-info-head">
+                <h2 class="iph-ai-info-title">AI information</h2>
+                <Button
+                    icon="pi pi-times"
+                    text
+                    rounded
+                    size="small"
+                    type="button"
+                    aria-label="Close AI information"
+                    data-testid="improve-ai-info-close"
+                    @click="closeAiInfo"
+                />
+            </header>
+            <p class="iph-ai-info-text" data-testid="improve-ai-info-text">
+                Improve prompt sends a request to the /v1/chat/completions endpoint on
+                {{ freellmStore.endpointHost }} and sends your saved FreeLLM key to that host in an
+                Authorization header. The body holds a fixed system instruction, your positive draft,
+                a safe image-target label (provider and model family, or 'unknown'), the selected
+                prompt-profile guidance, and the model, stream and max_tokens control fields;
+                scratchpad, negative prompt, style, images, history and endpoint URLs are not
+                included. It does not change the image provider or model and does not generate an
+                image.
+            </p>
+            <p class="iph-ai-info-model" data-testid="improve-ai-info-model">
+                Text model: {{ freellmStore.effectiveImprovementTextModel }}. Set it in
+                Settings &gt; Generation.
+            </p>
+            <div v-if="firstUsePending" class="iph-ai-info-gate">
+                <p class="iph-ai-info-gate-text">
+                    Nothing has been sent yet. Continue sends one request with the details above.
+                </p>
+                <Button
+                    ref="continueBtn"
+                    label="Continue and improve"
+                    icon="pi pi-check"
+                    size="small"
+                    type="button"
+                    data-testid="improve-continue-btn"
+                    @click="continueAndImprove"
+                />
+            </div>
+        </section>
 
         <div v-if="stale" class="iph-stale" role="status" aria-live="polite" data-testid="improve-stale">
             <span>Suggestion expired.</span>
@@ -169,44 +261,60 @@ onBeforeUnmount(() => machine.close());
     min-width: 0;
 }
 
-.iph-model-label {
-    color: var(--app-text-muted);
-    font-size: 0.75rem;
-}
-
-.iph-model-input {
-    box-sizing: border-box;
-    flex: 1;
-    min-width: 5rem;
-    padding: 0.25rem 0.5rem;
-    border: 1px solid var(--app-border-strong);
-    border-radius: 6px;
-    background: var(--app-elevated);
-    color: var(--app-text);
-    font: inherit;
-    font-size: 0.75rem;
-}
-
 .iph :focus-visible {
     outline: 2px solid var(--app-selected-border);
     outline-offset: 2px;
 }
 
-.iph-hint {
-    margin: 0;
-    color: var(--app-text-subtle);
-    font-size: 0.75rem;
-}
-
-.iph-disclosure {
-    margin: 0;
-    padding: 0.375rem 0.625rem;
+/* A bounded inline disclosure: it scrolls inside the control pane and never overlays the image stage. */
+.iph-ai-info {
+    display: flex;
+    flex-direction: column;
+    gap: 0.375rem;
+    box-sizing: border-box;
+    max-height: min(38vh, 300px);
+    min-width: 0;
+    overflow-y: auto;
+    padding: 0.5rem 0.625rem;
     border: 1px solid var(--app-border);
     border-radius: 8px;
     background: var(--app-panel);
-    color: var(--app-text-muted);
+    color: var(--app-text);
     font-size: 0.75rem;
-    line-height: 1.4;
+    line-height: 1.45;
+}
+
+.iph-ai-info-head {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+}
+
+.iph-ai-info-title {
+    flex: 1;
+    margin: 0;
+    color: var(--app-text);
+    font-size: 0.8125rem;
+    font-weight: 600;
+}
+
+.iph-ai-info-text,
+.iph-ai-info-gate-text {
+    margin: 0;
+}
+
+.iph-ai-info-model {
+    margin: 0;
+    color: var(--app-text-muted);
+}
+
+.iph-ai-info-gate {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+    padding-top: 0.375rem;
+    border-top: 1px solid var(--app-border);
 }
 
 .iph-stale {

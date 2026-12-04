@@ -292,7 +292,8 @@ defineExpose({
 </script>
 
 <template>
-    <section class="saved-prompt-dock" aria-label="Saved prompt inspector">
+    <section id="saved-prompt-dock" class="saved-prompt-dock" data-testid="saved-prompt-dock"
+        aria-label="Saved prompt inspector">
         <div class="dock-header">
             <button type="button" class="dock-toggle" @click="toggleCollapsed"
                 :aria-expanded="!isCollapsed" data-testid="dock-toggle">

@@ -2,7 +2,7 @@
 
 **Redesign note:** This document describes the existing scratchpad and its merge contract. The dedicated workspace is implemented (see [DESIGN.md](../DESIGN.md)) and preserves the contract below.
 
-Status: Implemented & Verified (Phase 1 + Phase 2 Slices 1-2 + Phase 3 QA).
+Status: Implemented and automatically tested; native layout verified over CDP at 1280x860 and 1024x720 in light, dark and system themes; packaged restart persistence, DPI scaling, screen reader and cross-machine operation unverified.
 Scope of this note: the scratchpad concept, its state schema, merge semantics, cross-provider
 behaviour, and snapshot/PNG fidelity. UI details describe the shipped dedicated workspace and
 the pipeline contract it depends on.
@@ -16,7 +16,7 @@ re-checked in a packaged build.
 
 Perchance's web Scratchpad is a persistent staging box: text you keep reusing ("golden hour,
 soft rim light", "watermark, text") without retyping it into every prompt. The desktop fork
-upgrades it into a first-class, always-available context tray that:
+upgrades it into persistent, always-available context that:
 
 - persists across app restarts and across Create sessions,
 - never mutates the user's prompt draft,
@@ -32,35 +32,37 @@ Vocabulary used below:
 
 ## 2. UI placement and zero-scrollbar ergonomics
 
-One trigger and one source of truth (`scratchpadStore`):
+One source of truth (`scratchpadStore`), one editing surface (the Scratchpad workspace), and a
+read-only summary in Create:
 
-1. **Header pill** in `App.vue`, next to the workspace mode switcher:
-   `Scratchpad: Pos+Neg` / `Scratchpad: Pos` / `Scratchpad: Neg` / `Scratchpad: Off`.
-   The badge text is `scratchpadStore.activeSummaryLabel`; the pill calls
-   `scratchpadStore.toggleOpen()`. Active context uses the accent tokens
-   (`--app-accent-soft`, `--app-accent-border`); `Off` stays muted (`--app-text-muted`).
-2. **Inline panel** `ScratchpadPanel.vue`, rendered inside `.main-area` above `ImagePreview`
-   (so it never competes with the left sidebar's vertical budget):
-   - Open: a compact two-column tray, `Positive Context | Negative Context`, each column a
-     2-row textarea plus an enable checkbox, a `Prepend/Append` segmented control, a clear
-     button and a `Hide` button. The tray body is capped at `max-height: 7.75rem` with
-     `overflow: hidden`; the textareas scroll internally (`scrollbar-width: none`), so the shell
-     never grows a scrollbar.
-   - Closed: nothing rendered (`v-if="isOpen"`). The App header pill doubles as the collapsed
-     affordance (summary label + accent state), so closing the tray costs no vertical space.
-   - `ControlPanel.vue` has **no** scratchpad trigger: the App header pill is the single
-     affordance. The scratchpad store is still read there for `getEffectivePrompt` (pre-flight
-     checks) and for the `Edit Prompt & Preview` dialog's token highlighting.
-   - The Edit Prompt & Preview dialog renders `resolvePromptStrings(store.config)` and highlights
-     draft tokens (`.highlight`) apart from scratchpad tokens (`.highlight-scratchpad`), so the
-     user can see exactly which part of the final prompt came from the tray.
-3. **Dedicated workspace** `ScratchpadWorkspace.vue` (the Scratchpad tab in the shell) renders the
-   same `ScratchpadPanel.vue` beside a resolved final-prompt preview with source highlighting,
-   so the tray and the workspace share one store and cannot diverge. Navigation does not change
-   drafts or enable flags.
-
-`isOpen` defaults to `false`: existing users see no layout change until they open the tray, and
-the last open/closed state is restored on the next launch.
+1. **Compact Create chip** (`src/components/ScratchpadSummary.vue`), in a top bar above the image
+   stage inside `.main-area`:
+   - Text is `Scratchpad on (Pos+Neg)` / `Scratchpad off (Off)` (and `Pos` / `Neg` variants),
+     built from `scratchpadStore.hasAnyActive` and `activeSummaryLabel`.
+   - The chip is read-only and has no toggle. Its `Edit` button calls
+     `navigationStore.setWorkspace('scratchpad')`. Neither action mutates scratchpad text,
+     enable flags or placement.
+   - Active state uses the existing `--app-*` accent tokens; `Off` stays muted.
+   - This replaced the former header pill in `App.vue` and the always-visible inline tray that
+     used to sit above `ImagePreview`. `ControlPanel.vue` still has no scratchpad trigger.
+2. **Dedicated workspace** `ScratchpadWorkspace.vue` (the Scratchpad tab in the shell) is the only
+   editing surface. It mounts `ScratchpadPanel.vue` once, with the `embedded` prop, beside a
+   resolved final-prompt preview that highlights draft and scratchpad sources separately
+   (`.highlight` for draft tokens, `.highlight-scratchpad` for context tokens). Panel and preview
+   read the same store, so they cannot diverge. `ScratchpadPanel.vue` is not mounted anywhere
+   else in the app; its unit tests mount it directly.
+3. **Clear confirmation** stays in the workspace: `ScratchpadPanel.vue` emits
+   `clear-requested`, and `ScratchpadWorkspace.vue` asks through the existing confirm flow before
+   `clearPositive`, `clearNegative` or `clearAll`. Navigation does not change drafts or enable
+   flags.
+4. **Retained store fields:** `isOpen`, `toggleOpen()` and `setOpen()` remain so older persisted
+   `scratchpad` payloads keep hydrating and rollback stays safe, but no Create surface reads them
+   and there is no tray to open. They no longer drive layout.
+5. **Unchanged contract:** independent positive/negative enable toggles, positive
+   `prepend`/`append` placement, negative always appended, translation before merge, the
+   final-prompt preview, the `draft -> scratchpad -> style -> payload` order, and snapshot/restore
+   provenance. The Edit Prompt & Preview dialog still highlights draft and scratchpad tokens
+   separately.
 
 Design tokens only (`--app-card`, `--app-panel`, `--app-border`, `--app-text-muted`,
 `--app-accent*`); no new colours, no new font sizes.
@@ -74,7 +76,7 @@ Design tokens only (`--app-card`, `--app-panel`, `--app-border`, `--app-text-mut
 | `positiveEnabled` | `boolean`                   | `true`     | Off = text kept but not merged. |
 | `negativeEnabled` | `boolean`                   | `true`     | Off = text kept but not merged. |
 | `placement`       | `'prepend' \| 'append'`     | `'append'` | Applies to positive context only. |
-| `isOpen`          | `boolean`                   | `false`    | Shell layout state. |
+| `isOpen`          | `boolean`                   | `false`    | Retained for persisted-data compatibility; no Create UI reads it. |
 
 Getters: `activePositiveText`, `activeNegativeText` (trimmed, empty when disabled),
 `hasActivePositive`, `hasActiveNegative`, `hasAnyActive`, `activeSummaryLabel`.
@@ -215,7 +217,7 @@ Consequences for restore:
   write `record.displayPrompt` / `record.negativePrompt` into the draft box. Because those are
   the standalone draft, the scratchpad text is **not** baked into the box, so the next
   generation does not apply it twice.
-- The scratchpad tray keeps the user's current context, which is what merges next time.
+- The scratchpad store keeps the user's current context, which is what merges next time.
 
 PNG metadata (`buildMetadataEntriesFromSnapshot`) adds, for non-MOSS providers:
 
@@ -235,11 +237,12 @@ available in the session snapshot.
 
 1. **Slice 1 (done)**: design note, `scratchpadStore`, `resolvePromptStrings` merge,
    `persistencePlugin`, snapshot + PNG metadata fields, provider pipeline wiring, tests.
-2. **Slice 2 (done)**: `ScratchpadPanel.vue`, header pill (the only trigger inside Create),
-   inspector scratchpad display.
+2. **Slice 2 (done)**: `ScratchpadPanel.vue`, inspector scratchpad display and the workspace
+   wiring. The original header pill and inline Create tray were later replaced by the read-only
+   `ScratchpadSummary` chip described in Section 2.
 3. **Slice 3 (done for the redesign)**: the dedicated `ScratchpadWorkspace.vue` tab and the
-   inline tray share one store and one merge path; badge states and ARIA labels ship. An
-   open/close animation is still not implemented. Phase 3 QA results are in Section 10.
+   embedded panel share one store and one merge path; badges and ARIA labels ship. No open/close
+   animation is involved because Create no longer has a tray. Phase 3 QA results are in Section 10.
 
 ## 9. Open risks
 
@@ -256,8 +259,10 @@ available in the session snapshot.
 - **Style thumbnails stay clean**: `StylePicker.vue` calls
   `generateImage(config, { preResolved: resolvePromptStrings(config, null) })`, so style previews
   never include the user's positive or negative scratchpad context. Thumbnails are style samples,
-  not user generations, and must not change when the tray is edited.
-- **Minimum height floor**: at the `1280x860` default window, the tray must leave the image stage
-  and history usable. `src/style.css` keeps `.preview-area { min-height: 8rem }` and `HistoryPanel.vue`
-  keeps `.history-panel { min-height: 0 }` with a fixed `9.25rem` (`min(22rem, 38vh)` expanded).
-  Opening the tray must not collapse the stage or add shell scrollbars.
+  not user generations, and must not change when the scratchpad is edited.
+- **Minimum height floor**: at the `1280x860` default window, the Create top bar and any visible
+  dock or panel must leave the image stage usable. `src/style.css` keeps
+  `.preview-area { min-height: 8rem }` and `HistoryPanel.vue` keeps `.history-panel { min-height: 0 }`
+  with a fixed `9.25rem` (`min(22rem, 38vh)` expanded). Showing a panel must not collapse the stage
+  or add shell scrollbars. The 2026-12-03 declutter has not been re-checked natively at
+  `1280x860` or `1024x720`; the earlier Phase 3 measurements describe the pre-declutter layout.

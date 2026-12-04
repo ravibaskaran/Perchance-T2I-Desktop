@@ -259,12 +259,13 @@ const handleDownload = async () => {
                 </div>
             </template>
         </div>
-        <div v-else class="centered-content" role="status">
+        <div v-else class="centered-content empty-stage" role="status">
             <i class="pi pi-image empty-icon" aria-hidden="true"></i>
-            <p class="empty-title">Ready to generate in this session</p>
-            <Button v-if="store.priorSessionGroups.length > 0"
-                :label="`Browse Previous Sessions (${store.totalImagesCount})`" icon="pi pi-images" size="small"
-                severity="secondary" outlined @click="emit('open-browse')" data-testid="preview-open-browse" />
+            <p class="empty-title" aria-live="polite">Your next image will appear here</p>
+            <button type="button" class="open-library-btn" data-testid="preview-open-browse"
+                @click="emit('open-browse')">
+                Open library
+            </button>
         </div>
 
         <UpscaleDialog v-model:visible="showUpscaleDialog" :imageSrc="store.selectedImage?.path || null"
@@ -394,6 +395,29 @@ const handleDownload = async () => {
     font-size: 1.15rem;
     margin: 0;
     color: var(--app-text-muted);
+}
+
+.open-library-btn {
+    border: none;
+    background: transparent;
+    color: var(--app-accent);
+    font: inherit;
+    font-size: 0.9rem;
+    font-weight: 600;
+    padding: 0.3rem 0.5rem;
+    border-radius: 6px;
+    cursor: pointer;
+    text-decoration: underline;
+    text-underline-offset: 0.15rem;
+}
+
+.open-library-btn:hover {
+    background: var(--app-accent-soft);
+}
+
+.open-library-btn:focus-visible {
+    outline: 2px solid var(--app-selected-border);
+    outline-offset: 2px;
 }
 
 .failed-icon {

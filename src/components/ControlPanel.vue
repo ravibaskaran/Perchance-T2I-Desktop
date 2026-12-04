@@ -584,9 +584,10 @@ const formattedPreviewNegative = computed(() =>
     <div class="control-panel-content">
         <!-- Cascading Provider + Settings Shell (Scales to N backends inside 20rem) -->
         <div class="provider-block">
+            <label for="image-provider" class="field-label">Image provider</label>
             <div class="row">
                 <Select v-model="store.config.provider" :options="providerOptions" optionLabel="label"
-                    optionValue="value" class="flex-1" data-testid="provider-switcher">
+                    optionValue="value" inputId="image-provider" class="flex-1" data-testid="provider-switcher">
                     <template #option="slotProps">
                         <div class="model-option">
                             <span>{{ slotProps.option.label }}</span>
@@ -779,21 +780,29 @@ const formattedPreviewNegative = computed(() =>
         <!-- Prompt improvement: optional, explicit, and independent of the image model selector. -->
         <ImprovePromptHost />
 
-        <!-- Negative -->
-        <div class="prompt-row" :class="{ 'dimmed-field': (isMossProvider && mossCfgLocked) || isFreellmProvider }">
-            <Textarea v-model="store.config.negative" rows="2" fluid class="prompt-input"
-                data-testid="negative-prompt-input"
-                :maxlength="isMossProvider ? 2000 : undefined"
-                :placeholder="isMossProvider && mossCfgLocked ? 'Negative (ignored in Draft/Fast mode)' : isFreellmProvider ? 'Negative (ignored by FreeLLMAPI)' : 'Negative'" />
-            <div class="side-actions">
-                <Button icon="pi pi-expand" severity="secondary" size="small" v-tooltip.top="'Expand'"
-                    @click="openPromptDialog('negative')" class="action-btn"
-                    aria-label="Expand negative prompt" data-testid="expand-negative-prompt-btn" />
-                <Button v-if="store.config.negative" icon="pi pi-times" severity="secondary" text size="small"
-                    class="action-btn clear-btn" @click="store.config.negative = ''"
-                    aria-label="Clear negative prompt" data-testid="clear-negative-prompt-btn" />
+        <!-- Negative: collapsed by default so the Create column stays short. -->
+        <details class="collapsible-section">
+            <summary class="collapsible-summary">
+                <i class="pi pi-chevron-right collapsible-chevron" aria-hidden="true"></i>
+                <span>Negative prompt</span>
+            </summary>
+            <div class="collapsible-body">
+                <div class="prompt-row" :class="{ 'dimmed-field': (isMossProvider && mossCfgLocked) || isFreellmProvider }">
+                    <Textarea v-model="store.config.negative" rows="2" fluid class="prompt-input"
+                        data-testid="negative-prompt-input"
+                        :maxlength="isMossProvider ? 2000 : undefined"
+                        :placeholder="isMossProvider && mossCfgLocked ? 'Negative (ignored in Draft/Fast mode)' : isFreellmProvider ? 'Negative (ignored by FreeLLMAPI)' : 'Negative'" />
+                    <div class="side-actions">
+                        <Button icon="pi pi-expand" severity="secondary" size="small" v-tooltip.top="'Expand'"
+                            @click="openPromptDialog('negative')" class="action-btn"
+                            aria-label="Expand negative prompt" data-testid="expand-negative-prompt-btn" />
+                        <Button v-if="store.config.negative" icon="pi pi-times" severity="secondary" text size="small"
+                            class="action-btn clear-btn" @click="store.config.negative = ''"
+                            aria-label="Clear negative prompt" data-testid="clear-negative-prompt-btn" />
+                    </div>
+                </div>
             </div>
-        </div>
+        </details>
 
         <!-- Sample images folder: shown only for models that accept reference images -->
         <div v-if="sampleImageCapability.supported" class="sample-block" data-testid="sample-folder-control">
@@ -837,17 +846,25 @@ const formattedPreviewNegative = computed(() =>
         </div>
 
         <!-- Art Style: a client-side prompt template, so every provider can use it -->
-        <div class="row">
-            <Button :label="store.config.artStyle" icon="pi pi-palette" severity="secondary"
-                class="flex-1 style-trigger-btn" @click="toggleStylePicker" />
-            <Popover ref="stylePickerPopover">
-                <div class="style-picker-container">
-                    <StylePicker v-model="store.config.artStyle" @select="onStyleSelect" />
+        <details class="collapsible-section">
+            <summary class="collapsible-summary">
+                <i class="pi pi-chevron-right collapsible-chevron" aria-hidden="true"></i>
+                <span>Style</span>
+            </summary>
+            <div class="collapsible-body">
+                <div class="row">
+                    <Button :label="store.config.artStyle" icon="pi pi-palette" severity="secondary"
+                        class="flex-1 style-trigger-btn" @click="toggleStylePicker" />
+                    <Popover ref="stylePickerPopover">
+                        <div class="style-picker-container">
+                            <StylePicker v-model="store.config.artStyle" @select="onStyleSelect" />
+                        </div>
+                    </Popover>
+                    <Button icon="pi pi-cog" v-tooltip.top="'Manage Styles'" severity="secondary" size="small"
+                        @click="styleManagerVisible = true" />
                 </div>
-            </Popover>
-            <Button icon="pi pi-cog" v-tooltip.top="'Manage Styles'" severity="secondary" size="small"
-                @click="styleManagerVisible = true" />
-        </div>
+            </div>
+        </details>
 
         <!-- Community Proxy / Pollinations / FreeLLMAPI Parameters -->
         <template v-if="!isMossProvider">
@@ -1582,6 +1599,60 @@ const formattedPreviewNegative = computed(() =>
     min-width: 0;
 }
 
+.field-label {
+    font-size: 0.7rem;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+    text-transform: uppercase;
+    color: var(--app-text-muted);
+}
+
+/* Secondary prompt/style controls stay collapsed until asked for. */
+.collapsible-section {
+    border-top: 1px solid var(--app-border);
+    min-width: 0;
+}
+
+.collapsible-summary {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    padding: 0.45rem 0.1rem;
+    font-size: 0.78rem;
+    font-weight: 600;
+    color: var(--app-text);
+    cursor: pointer;
+    list-style: none;
+}
+
+.collapsible-summary::-webkit-details-marker {
+    display: none;
+}
+
+.collapsible-summary:hover {
+    color: var(--app-accent);
+}
+
+.collapsible-summary:focus-visible {
+    outline: 2px solid var(--app-selected-border);
+    outline-offset: 2px;
+    border-radius: 4px;
+}
+
+.collapsible-chevron {
+    font-size: 0.62rem;
+    transition: transform 0.15s ease;
+}
+
+.collapsible-section[open] .collapsible-chevron {
+    transform: rotate(90deg);
+}
+
+.collapsible-body {
+    padding: 0 0.1rem 0.4rem;
+    min-width: 0;
+}
+
 .provider-subtitle {
     font-size: 0.7rem;
     color: var(--app-text-muted);
@@ -1761,6 +1832,12 @@ const formattedPreviewNegative = computed(() =>
 
 .advanced-summary:hover {
     color: var(--app-text);
+}
+
+.advanced-summary:focus-visible {
+    outline: 2px solid var(--app-selected-border);
+    outline-offset: 2px;
+    border-radius: 6px;
 }
 
 .adv-chevron {

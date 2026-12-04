@@ -151,6 +151,21 @@ describe('Viewport containment and reachable controls', () => {
         expect(globalStyles).not.toContain('scrollbar-width: none');
     });
 
+    it('collapses the empty prompt-list row instead of leaving a sidebar gap', async () => {
+        setViewport(1024, 720);
+        const wrapper = mountApp();
+        await flushPromises();
+
+        const sidebar = wrapper.get('.left-sidebar');
+        expect(sidebar.classes()).toContain('prompt-list-hidden');
+        expect(wrapper.get('.prompt-section').attributes('style')).toContain('display: none');
+
+        // The second grid row is removed at source level; the sidebar still owns its scroll bounds.
+        const sidebarHiddenRule = ruleBody(styleBlock(appSource), '.left-sidebar.prompt-list-hidden');
+        expect(sidebarHiddenRule).toContain('grid-template-rows: minmax(0, 1fr)');
+        expect(ruleBody(styleBlock(appSource), '.left-sidebar')).toContain('min-height: 0');
+    });
+
     it('keeps a long prompt inside bounded panes instead of growing the shell', async () => {
         setViewport(1024, 720);
         const store = useGeneratorStore();

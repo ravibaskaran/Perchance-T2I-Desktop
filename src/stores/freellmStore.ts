@@ -38,6 +38,8 @@ interface FreeLlmPersistedState {
     customModelId: string;
     cachedModels: FreeLlmImageModel[];
     lastSyncedAt: string | null;
+    /** Text model used only by Improve prompt; never used for image generation. */
+    improvementTextModel: string;
     // Transient runtime fields (API keys & dashboard credentials are NEVER persisted)
     tokenStatus: MossTokenStatus;
     isSyncing: boolean;
@@ -114,6 +116,7 @@ export const useFreellmStore = defineStore('freellm', {
         customModelId: '',
         cachedModels: [],
         lastSyncedAt: null,
+        improvementTextModel: 'auto',
         tokenStatus: { configured: false, source: 'none', keyringAvailable: false },
         isSyncing: false,
         lastError: '',
@@ -130,6 +133,21 @@ export const useFreellmStore = defineStore('freellm', {
 
         effectiveModelId(state): string {
             return state.customModelId.trim() || state.selectedModelId || 'auto';
+        },
+
+        /**
+         * Falls back to 'auto' for empty, oversized, whitespace or control-character values.
+         * Rust `normalize_text_model` rejects any whitespace and silently sends 'auto', so the
+         * displayed value must not accept an id Rust would drop.
+         */
+        effectiveImprovementTextModel(state): string {
+            const raw = state.improvementTextModel;
+            if (typeof raw !== 'string') return 'auto';
+            const trimmed = raw.trim();
+            if (!trimmed || trimmed.length > 200 || /\s/.test(trimmed) || /[\u0000-\u001F\u007F]/.test(trimmed)) {
+                return 'auto';
+            }
+            return trimmed;
         },
 
         modelOptions(state): FreeLlmModelOption[] {
@@ -173,6 +191,10 @@ export const useFreellmStore = defineStore('freellm', {
 
         setBaseUrl(raw: string) {
             this.baseUrl = normalizeFreeLlmUrlInput(raw);
+        },
+
+        setImprovementTextModel(value: string) {
+            this.improvementTextModel = String(value ?? '').trim().slice(0, 200) || 'auto';
         },
 
         async refreshTokenStatus(): Promise<MossTokenStatus | null> {

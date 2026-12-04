@@ -705,7 +705,7 @@ describe('Phase 2: persistent scratchpad UI', () => {
         expect(viPanel.find('[data-testid="scratchpad-neg-hint"]').exists()).toBe(false);
     });
 
-    it('opens the scratchpad from the App header pill and places the panel above the preview', async () => {
+    it('keeps the scratchpad panel out of Create and links the top-bar summary to the Scratchpad workspace', async () => {
         vi.stubGlobal('ResizeObserver', class {
             observe() {}
             unobserve() {}
@@ -721,26 +721,30 @@ describe('Phase 2: persistent scratchpad UI', () => {
         });
         await flushPromises();
 
-        const headerBtn = app.get('[data-testid="header-scratchpad-btn"]');
-        expect(headerBtn.text()).toContain('Off');
-        expect(headerBtn.classes()).not.toContain('active');
-
-        await headerBtn.trigger('click');
-        await flushPromises();
-
-        expect(scratchpad.isOpen).toBe(true);
+        // The Create main area is preview-first: no scratchpad tray, no header pill.
         const mainArea = app.get('.main-area');
-        const posInput = mainArea.get('[data-testid="scratchpad-pos-input"]');
-        const preview = mainArea.get('.preview-area');
-        expect(
-            posInput.element.compareDocumentPosition(preview.element) & Node.DOCUMENT_POSITION_FOLLOWING
-        ).toBeTruthy();
+        expect(mainArea.find('[data-testid="scratchpad-pos-input"]').exists()).toBe(false);
+        expect(app.find('[data-testid="header-scratchpad-btn"]').exists()).toBe(false);
+
+        const summary = app.get('[data-testid="scratchpad-summary"]');
+        expect(summary.text()).toContain('Scratchpad off (Off)');
 
         scratchpad.positiveText = 'golden hour';
         await flushPromises();
-        const activeBtn = app.get('[data-testid="header-scratchpad-btn"]');
-        expect(activeBtn.classes()).toContain('active');
-        expect(activeBtn.text()).toContain('Pos');
+        expect(summary.text()).toContain('Scratchpad on (Pos)');
+
+        await app.get('[data-testid="scratchpad-edit-btn"]').trigger('click');
+        await flushPromises();
+
+        expect(app.get('[data-testid="workspace-scratchpad"]').attributes('style') ?? '')
+            .not.toContain('display: none');
+        expect(app.get('[data-testid="workspace-create"]').attributes('style') ?? '').toContain('display: none');
+        expect(app.get('[data-testid="workspace-scratchpad"] [data-testid="scratchpad-pos-input"]').element)
+            .toBeTruthy();
+
+        // The summary is read-only: content survives and isOpen never toggles.
+        expect(scratchpad.positiveText).toBe('golden hour');
+        expect(scratchpad.isOpen).toBe(false);
     });
 
     it('shows merged draft and scratchpad tokens in the ControlPanel preview and unblocks pre-flight', async () => {
