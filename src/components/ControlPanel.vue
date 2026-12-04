@@ -19,6 +19,7 @@ import {
 import { useMossStore } from '../stores/mossStore';
 import { usePollinationsStore } from '../stores/pollinationsStore';
 import { useFreellmStore } from '../stores/freellmStore';
+import { useColabApiStore } from '../stores/colabApiStore';
 import { isTauri } from '../utils/saveImage';
 import { resolvePromptStrings } from '../utils/textToImageApi';
 import { normalizeScratchpadSegment, useScratchpadStore } from '../stores/scratchpadStore';
@@ -45,6 +46,7 @@ import StyleManager from './StyleManager.vue';
 import ImprovePromptHost from './ImprovePromptHost.vue';
 import ModelManager, { type ProviderSettingsSection } from './ModelManager.vue';
 import ColabNotebookPanel from './ColabNotebookPanel.vue';
+import ColabRuntimePanel from './ColabRuntimePanel.vue';
 import StylePicker from './StylePicker.vue';
 import Popover from 'primevue/popover';
 
@@ -82,6 +84,7 @@ const modelsStore = useModelsStore();
 const mossStore = useMossStore();
 const pollinationsStore = usePollinationsStore();
 const freellmStore = useFreellmStore();
+const colabApiStore = useColabApiStore();
 const scratchpadStore = useScratchpadStore();
 const toast = useToast();
 const styleManagerVisible = ref(false);
@@ -94,6 +97,7 @@ onMounted(() => {
     mossStore.initRuntimeState();
     pollinationsStore.initRuntimeState();
     freellmStore.initRuntimeState();
+    void colabApiStore.initRuntimeState();
     void modelsStore.initColabEnvironment();
 });
 
@@ -102,11 +106,13 @@ const providerOptions: { label: string; value: ProviderId; badge: string }[] = [
     { label: 'Pollinations Direct', value: 'pollinations', badge: 'API Key' },
     { label: 'FreeLLMAPI', value: 'freellm', badge: 'Self-Hosted' },
     { label: 'HF Spaces', value: 'moss', badge: 'Gradio ZeroGPU' },
+    { label: 'Colab API (MOSS, app-owned T4)', value: 'colab', badge: 'Google sign-in' },
 ];
 
 const isMossProvider = computed(() => store.config.provider === 'moss');
 const isPollinationsProvider = computed(() => store.config.provider === 'pollinations');
 const isFreellmProvider = computed(() => store.config.provider === 'freellm');
+const isColabApiProvider = computed(() => store.config.provider === 'colab');
 
 const mossModeOptions: { label: string; value: MossMode }[] = [
     { label: 'Draft 3s', value: 'draft_3step' },
@@ -132,6 +138,11 @@ const pollinationsBlockReason = computed(() =>
 const freellmBlockReason = computed(() =>
     isFreellmProvider.value
         ? freellmStore.getPreFlightBlockReason(scratchpadStore.getEffectivePrompt(store.config.prompt))
+        : null
+);
+const colabApiBlockReason = computed(() =>
+    isColabApiProvider.value
+        ? colabApiStore.getPreFlightBlockReason(scratchpadStore.getEffectivePrompt(store.config.prompt))
         : null
 );
 
@@ -647,6 +658,10 @@ const formattedPreviewNegative = computed(() =>
                 <template v-else-if="isFreellmProvider">
                     FreeLLMAPI ({{ freellmStore.endpointHost }} · {{ freellmStore.effectiveModelId }})
                 </template>
+                <template v-else-if="isColabApiProvider">
+                    Colab API (app-owned T4) · MOSS-Image ·
+                    {{ colabApiStore.account.connected ? 'signed in' : 'signed out' }}
+                </template>
                 <template v-else>
                     {{ proxyEndpointHint }}
                 </template>
@@ -654,7 +669,7 @@ const formattedPreviewNegative = computed(() =>
         </div>
 
         <!-- Scoped Model Selector + Language / Ping -->
-        <template v-if="!isMossProvider && !isPollinationsProvider && !isFreellmProvider">
+        <template v-if="!isMossProvider && !isPollinationsProvider && !isFreellmProvider && !isColabApiProvider">
             <div class="row">
                 <Select :modelValue="store.config.model" :options="modelOptions" optionLabel="label" optionValue="value"
                     :filter="modelOptions.length > 6" placeholder="Model" class="flex-1"
@@ -745,6 +760,11 @@ const formattedPreviewNegative = computed(() =>
             </div>
         </template>
 
+        <!-- Colab API: app-owned runtime, Text to image only -->
+        <template v-else-if="isColabApiProvider">
+            <ColabRuntimePanel />
+        </template>
+
         <!-- HF Spaces Profile & Status -->
         <template v-else>
             <div class="row" data-testid="hf-profile-picker-row">
@@ -782,7 +802,7 @@ const formattedPreviewNegative = computed(() =>
             <Textarea v-model="store.config.prompt" rows="3" fluid class="prompt-input prompt-positive"
                 data-testid="positive-prompt-input"
                 :maxlength="isMossProvider ? 2000 : undefined"
-                :placeholder="!isMossProvider && store.config.language !== 'en' ? `Prompt (auto translate ${currentLanguage.label} to EN)` : 'Prompt'" />
+                :placeholder="!isMossProvider && !isColabApiProvider && store.config.language !== 'en' ? `Prompt (auto translate ${currentLanguage.label} to EN)` : 'Prompt'" />
             <div class="side-actions">
                 <Button icon="pi pi-expand" severity="secondary" size="small" v-tooltip.top="'Expand'"
                     @click="openPromptDialog('prompt')" class="action-btn" data-testid="expand-prompt-btn"
@@ -885,7 +905,7 @@ const formattedPreviewNegative = computed(() =>
         <!-- Community Proxy / Pollinations / FreeLLMAPI Parameters -->
         <template v-if="!isMossProvider">
             <!-- Progressive disclosure keeps the Generate dock in view at 1024x720. -->
-            <details class="advanced-settings" data-testid="advanced-settings">
+            <details v-if="!isColabApiProvider" class="advanced-settings" data-testid="advanced-settings">
                 <summary class="advanced-summary">
                     <i class="pi pi-chevron-right adv-chevron" aria-hidden="true"></i>
                     <span>Advanced settings</span>
@@ -1025,7 +1045,7 @@ const formattedPreviewNegative = computed(() =>
             <!-- Dimensions & Generate: docked so the primary action stays in view. -->
             <div class="action-dock">
                 <div class="row">
-                    <div class="button-group" role="group" aria-label="Aspect ratio">
+                    <div v-if="!isColabApiProvider" class="button-group" role="group" aria-label="Aspect ratio">
                         <Button icon="pi pi-mobile" @click="store.config.width = 768; store.config.height = 1024"
                             v-tooltip.top="'Portrait'" severity="secondary" size="small" aria-label="Portrait"
                             :outlined="!(store.config.width === 768 && store.config.height === 1024)" />
@@ -1040,13 +1060,16 @@ const formattedPreviewNegative = computed(() =>
                         <Button icon="pi pi-lightbulb" severity="warn" v-tooltip.top="'Random Prompt'"
                             aria-label="Random prompt" :loading="isRandomizing" @click="generateRandomPrompt" />
                         <Button :label="generateButtonLabel" :icon="isNotebookProxyModel && store.isGenerating ? 'pi pi-list' : 'pi pi-bolt'" @click="generate" :loading="store.isGenerating"
-                            :disabled="!store.isGenerating && ((isPollinationsProvider && pollinationsBlockReason !== null) || (isFreellmProvider && freellmBlockReason !== null))"
+                            :disabled="!store.isGenerating && ((isPollinationsProvider && pollinationsBlockReason !== null) || (isFreellmProvider && freellmBlockReason !== null) || (isColabApiProvider && colabApiBlockReason !== null))"
+                            :aria-describedby="isColabApiProvider && colabApiBlockReason ? 'colab-generate-reason' : undefined"
                             fluid class="flex-1" data-testid="generate-btn" />
                         <Button v-if="store.isGenerating" icon="pi pi-times" severity="danger" outlined
                             v-tooltip.top="'Stop / Reset Generation'" aria-label="Cancel generation"
                             @click="cancelGeneration" />
                     </div>
                 </div>
+                <p v-if="isColabApiProvider && colabApiBlockReason" id="colab-generate-reason" class="hint colab-generate-reason"
+                    role="status" data-testid="colab-generate-reason">{{ colabApiBlockReason }}</p>
             </div>
         </template>
 
@@ -1236,6 +1259,11 @@ const formattedPreviewNegative = computed(() =>
 .cfg-note {
     margin: 0;
     line-height: 1.4;
+}
+
+.colab-generate-reason {
+    margin: 0.15rem 0 0;
+    line-height: 1.35;
 }
 
 .model-option {

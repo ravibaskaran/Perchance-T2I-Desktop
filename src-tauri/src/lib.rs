@@ -10,6 +10,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager};
 
 mod freellm;
+mod colab_api;
+mod colab_kernel;
+mod google_oauth;
 mod moss;
 mod png_meta;
 mod pollinations;
@@ -618,8 +621,28 @@ pub fn run() {
             prompt_improve::freellm_list_text_models,
             png_meta::embed_png_metadata,
             png_meta::read_png_metadata_base64,
-            png_meta::read_image_metadata_file
+            png_meta::read_image_metadata_file,
+            google_oauth::colab_oauth_status,
+            google_oauth::colab_oauth_set_client,
+            google_oauth::colab_oauth_disconnect,
+            google_oauth::colab_oauth_start,
+            colab_api::colab_runtime_get_state,
+            colab_api::colab_runtime_start,
+            colab_api::colab_runtime_stop,
+            colab_api::colab_runtime_generate,
+            colab_api::colab_runtime_cancel_generate,
+            colab_api::colab_runtime_close_app,
+            colab_api::colab_close_listener_ready
         ])
+        .on_window_event(|window, event| {
+            // An app-owned Colab runtime is deleted only after the user chooses it in the UI.
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if colab_api::should_intercept_close(window.app_handle()) {
+                    api.prevent_close();
+                    let _ = window.app_handle().emit("colab-close-requested", ());
+                }
+            }
+        })
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

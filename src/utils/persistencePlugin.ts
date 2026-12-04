@@ -8,7 +8,7 @@ export function localStoragePlugin(context: PiniaPluginContext) {
     const { store } = context;
 
     // List of store IDs that should be persisted (tokens are NEVER stored here)
-    const persistedStores = ['styles', 'generator', 'models', 'moss', 'pollinations', 'freellm', 'theme', 'scratchpad'];
+    const persistedStores = ['styles', 'generator', 'models', 'moss', 'pollinations', 'freellm', 'colabApi', 'theme', 'scratchpad'];
 
     if (!persistedStores.includes(store.$id)) {
         return;
@@ -47,6 +47,7 @@ export function localStoragePlugin(context: PiniaPluginContext) {
             'civitaiTokenStatus',
         ],
         moss: ['spaceStatus', 'statusDetail', 'progressMessage', 'tokenStatus', 'isPinging', 'isInspecting'],
+        colabApi: ['runtime', 'account', 'isStarting', 'isStopping', 'isGenerating', 'lastError', 'nowMs'],
         pollinations: ['tokenStatus', 'isRefreshingModels', 'lastError'],
         freellm: ['tokenStatus', 'isSyncing', 'lastError'],
     };

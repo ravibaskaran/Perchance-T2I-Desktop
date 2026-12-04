@@ -28,6 +28,13 @@ import { useMossStore } from './mossStore';
 import { usePollinationsStore } from './pollinationsStore';
 import { useFreellmStore } from './freellmStore';
 import {
+    COLAB_API_ENDPOINT_LABEL,
+    COLAB_API_MODEL_ID,
+    COLAB_API_MODEL_NAME,
+    useColabApiStore,
+    type ColabActualParams,
+} from './colabApiStore';
+import {
     mergePromptSegment,
     scratchpadRequestedFields,
     useScratchpadStore,
@@ -348,6 +355,15 @@ function getConfigHash(config: Partial<PromptGroupConfig>): string {
         steps: provider === 'moss' || provider === 'proxy' ? steps : undefined,
         loraStrength: provider === 'proxy' ? loraStrength : undefined,
         autoTrigger: provider === 'proxy' ? autoTrigger : undefined,
+        ...(provider === 'colab'
+            ? {
+                  colabVariant: config.mossVariant,
+                  colabSteps: steps,
+                  samplerName: config.samplerName,
+                  scheduler: config.scheduler,
+                  enableSlg: config.enableSlg,
+              }
+            : {}),
         ...(provider === 'proxy' && config.model === COLAB_MOSS_MODEL_ID
             ? {
                   colabVariant: (config as PromptGroupConfig & { mossVariant?: ColabMossVariant }).mossVariant,
@@ -371,6 +387,20 @@ function decodeBase64Bytes(base64: string): Uint8Array {
         bytes[i] = binary.charCodeAt(i);
     }
     return bytes;
+}
+
+/**
+ * Only a fully reported result carries worker truth into the snapshot; a partial
+ * report is omitted instead of being filled with the requested settings.
+ */
+function reportedColabActual(
+    actual: ColabActualParams | null | undefined
+): GenerationSnapshot['actual'] | null {
+    if (!actual) return null;
+    const { seed, steps, cfg, samplerName, scheduler, width, height, variant, enableSlg } = actual;
+    if (steps === null || cfg === null || samplerName === null || scheduler === null) return null;
+    if (width === null || height === null || variant === null || enableSlg === null) return null;
+    return { seed, steps, cfg, samplerName, scheduler, width, height, variant, enableSlg };
 }
 
 function normalizeExternalImage(entry: ExternalImageInput): { mimeType: 'image/png' | 'image/jpeg' | 'image/webp'; bytes: Uint8Array } {
@@ -442,13 +472,17 @@ function buildEmbeddedSnapshot(
 
     if (meta.record) {
         const rec = meta.record;
-        const provider: ProviderId = rec.provider === 'moss' || rec.provider === 'pollinations' || rec.provider === 'freellm'
+        const provider: ProviderId = rec.provider === 'moss' || rec.provider === 'pollinations' || rec.provider === 'freellm' || rec.provider === 'colab'
             ? rec.provider
             : 'proxy';
         // Prefer the file's own identity; only a file with no model id falls back to the current target.
         const modelId = rec.modelId || (provider === 'proxy' ? targetModelId : '');
         const modelName = rec.modelName || (modelId === targetModelId ? targetModelName : 'Unknown Model');
-        const endpointLabel = rec.endpointLabel ?? (provider === 'moss' ? '' : 'Colab Notebook (Browser)');
+        const endpointLabel = rec.endpointLabel ?? (provider === 'colab'
+            ? COLAB_API_ENDPOINT_LABEL
+            : provider === 'moss'
+              ? ''
+              : 'Colab Notebook (Browser)');
         const seed = typeof rec.seed === 'number' && rec.seed >= 0 ? Math.trunc(rec.seed) : -1;
         return {
             snapshot: {
@@ -1008,6 +1042,15 @@ export const useGeneratorStore = defineStore('generator', {
                         ...(provider === 'proxy' && typeof steps === 'number' ? { steps } : {}),
                         ...(provider === 'proxy' && typeof loraStrength === 'number' ? { loraStrength } : {}),
                         ...(provider === 'proxy' && typeof autoTrigger === 'boolean' ? { autoTrigger } : {}),
+                        ...(provider === 'colab'
+                            ? {
+                                  ...(typeof steps === 'number' ? { steps } : {}),
+                                  mossVariant: config.mossVariant,
+                                  samplerName: config.samplerName,
+                                  scheduler: config.scheduler,
+                                  enableSlg: config.enableSlg,
+                              }
+                            : {}),
                         ...(scratchpadPositive ? { scratchpadPositive } : {}),
                         ...(scratchpadNegative ? { scratchpadNegative } : {}),
                         ...(scratchpadPlacement ? { scratchpadPlacement } : {}),
@@ -1181,6 +1224,8 @@ export const useGeneratorStore = defineStore('generator', {
             if (!this.config.provider) {
                 this.config.provider = 'proxy';
             }
+            // The removed per-model Colab draft may still exist in older saved state.
+            delete (this.config as GeneratorConfig & { colabApiDraft?: unknown }).colabApiDraft;
             if (this.config.model === 'turbo') {
                 this.config.model = 'zimage';
             }
@@ -1276,6 +1321,10 @@ export const useGeneratorStore = defineStore('generator', {
                 }
                 if (frozenDraft.provider === 'freellm') {
                     await this.generateFreeLlm(frozenDraft, frozenScratchpad, run);
+                    return;
+                }
+                if (frozenDraft.provider === 'colab') {
+                    await this.generateColabApi(frozenDraft, frozenScratchpad, run);
                     return;
                 }
 
@@ -1937,6 +1986,163 @@ export const useGeneratorStore = defineStore('generator', {
             }
         },
 
+        async generateColabApi(
+            frozenDraft: GeneratorConfig,
+            frozenScratchpad: FrozenScratchpad,
+            run: ActiveGenerationRun
+        ) {
+            const colabStore = useColabApiStore();
+            // Pre-flight only cares about the draft + scratchpad; the style template never adds a prompt on its own.
+            const draftPrompt = mergePromptSegment(
+                frozenDraft.prompt,
+                frozenScratchpad.positiveText,
+                frozenScratchpad.positiveEnabled,
+                frozenScratchpad.placement
+            );
+            const blockReason = colabStore.getPreFlightBlockReason(draftPrompt);
+            if (blockReason) {
+                throw new Error(blockReason);
+            }
+
+            // The persisted colabApi settings are the only source of truth for this provider.
+            const settings = colabStore.settings;
+            const requestedSeed = settings.seed;
+            const pendingSeed = requestedSeed > 0 ? requestedSeed : -1;
+
+            // Same draft -> scratchpad -> style resolution every provider uses.
+            const resolved = resolvePromptStrings(
+                {
+                    ...frozenDraft,
+                    model: COLAB_API_MODEL_ID,
+                    width: settings.width,
+                    height: settings.height,
+                    guidanceScale: settings.cfg,
+                    steps: settings.steps,
+                    seed: pendingSeed,
+                    useSeed: pendingSeed >= 0,
+                },
+                frozenScratchpad
+            );
+
+            const group = this.findOrCreateGroup({
+                provider: 'colab',
+                prompt: frozenDraft.prompt,
+                negative: frozenDraft.negative,
+                artStyle: frozenDraft.artStyle,
+                model: COLAB_API_MODEL_ID,
+                guidanceScale: settings.cfg,
+                width: settings.width,
+                height: settings.height,
+                language: 'en',
+                steps: settings.steps,
+                mossVariant: settings.variant,
+                samplerName: settings.samplerName,
+                scheduler: settings.scheduler,
+                enableSlg: settings.enableSlg,
+                ...scratchpadRequestedFields(frozenScratchpad),
+            });
+            run.group = group;
+            this.selectedGroup = group;
+
+            const baseSnapshot: GenerationSnapshot = {
+                version: 1,
+                provider: 'colab',
+                modelId: COLAB_API_MODEL_ID,
+                modelName: COLAB_API_MODEL_NAME,
+                endpointLabel: COLAB_API_ENDPOINT_LABEL,
+                requested: {
+                    prompt: frozenDraft.prompt,
+                    negative: frozenDraft.negative,
+                    artStyle: frozenDraft.artStyle,
+                    language: 'en',
+                    guidanceScale: settings.cfg,
+                    width: settings.width,
+                    height: settings.height,
+                    useSeed: pendingSeed >= 0,
+                    requestedSeed,
+                    count: 1,
+                    steps: settings.steps,
+                    colabVariant: settings.variant,
+                    samplerName: settings.samplerName,
+                    scheduler: settings.scheduler,
+                    enableSlg: settings.enableSlg,
+                    ...scratchpadRequestedFields(frozenScratchpad),
+                },
+                resolved: {
+                    prompt: resolved.prompt,
+                    negative: resolved.negative,
+                    effectiveGuidanceScale: settings.cfg,
+                    effectiveSteps: settings.steps,
+                },
+                capturedAt: new Date().toISOString(),
+            };
+
+            const tempId = crypto.randomUUID();
+            this.addImageToGroup(group.id, {
+                id: tempId,
+                seed: pendingSeed,
+                seedSource: pendingSeed >= 0 ? 'client' : 'unknown',
+                path: '',
+                createdAt: new Date(),
+                status: 'pending',
+                likes: 0,
+                format: 'png',
+                snapshot: baseSnapshot,
+            }, run);
+
+            try {
+                if (!isActiveGenerationRun(this, run)) return;
+                const res = await colabStore.generate({
+                    prompt: resolved.prompt,
+                    negativePrompt: resolved.negative,
+                });
+                if (!isActiveGenerationRun(this, run)) return;
+
+                const item = res.images[0];
+                if (!item) {
+                    throw new Error('Colab API returned no image.');
+                }
+
+                const bytes = decodeBase64Bytes(item.base64);
+                const mime = item.mimeType || 'image/png';
+                const blob = new Blob([bytes], { type: mime });
+                await saveToCache(tempId, blob);
+                if (!isActiveGenerationRun(this, run)) return;
+                const objectUrl = URL.createObjectURL(blob);
+                const workerSeed = typeof res.actual?.seed === 'number' ? res.actual.seed : null;
+                const reportedActual = reportedColabActual(res.actual);
+
+                this.updateGroupImage(group.id, tempId, {
+                    path: objectUrl,
+                    format: mime.includes('png') ? 'png' : mime.includes('webp') ? 'webp' : 'jpg',
+                    status: 'completed',
+                    errorMessage: undefined,
+                    // A worker-reported seed is server truth; without one the seed stays unknown.
+                    ...(workerSeed !== null
+                        ? { seed: workerSeed, seedSource: 'server' as const }
+                        : { seed: pendingSeed, seedSource: 'unknown' as const }),
+                    snapshot: {
+                        ...baseSnapshot,
+                        resolved: {
+                            prompt: resolved.prompt,
+                            negative: resolved.negative,
+                            effectiveGuidanceScale: res.actual?.cfg ?? settings.cfg,
+                            effectiveSteps: res.actual?.steps ?? settings.steps,
+                        },
+                        ...(reportedActual ? { actual: reportedActual } : {}),
+                    },
+                }, run);
+            } catch (e) {
+                if (!isActiveGenerationRun(this, run)) return;
+                const msg = e instanceof Error ? e.message : String(e);
+                this.updateGroupImage(group.id, tempId, {
+                    status: 'failed',
+                    errorMessage: msg,
+                }, run);
+                throw e;
+            }
+        },
+
         async cancelActiveGeneration() {
             const run = activeGenerationRuns.get(this);
             if (!run) {
@@ -1976,6 +2182,15 @@ export const useGeneratorStore = defineStore('generator', {
                 }
                 return cancelled || true;
             }
+            if (run.provider === 'colab') {
+                const colabStore = useColabApiStore();
+                cancelled = await colabStore.cancelGenerate();
+                if (activeGenerationRuns.get(this) === run) {
+                    activeGenerationRuns.delete(this);
+                    this.isGenerating = false;
+                }
+                return cancelled || true;
+            }
             // Other providers do not expose an abort signal; invalidate their client-side results instead.
             if (activeGenerationRuns.get(this) === run) {
                 activeGenerationRuns.delete(this);
@@ -1993,7 +2208,7 @@ export const useGeneratorStore = defineStore('generator', {
                 prompt: record.displayPrompt,
                 negative: record.negativePrompt,
             };
-            if (record.provider === 'proxy' || record.provider === 'pollinations' || record.provider === 'freellm' || record.provider === 'moss') {
+            if (record.provider === 'proxy' || record.provider === 'pollinations' || record.provider === 'freellm' || record.provider === 'moss' || record.provider === 'colab') {
                 updates.provider = record.provider;
             }
             if (record.provider === 'freellm') {
@@ -2022,6 +2237,20 @@ export const useGeneratorStore = defineStore('generator', {
                     mossStore.setDimensions(record.width, record.height);
                 }
                 mossStore.setSeed(typeof record.seed === 'number' ? record.seed : -1);
+            } else if (record.provider === 'colab') {
+                const colabStore = useColabApiStore();
+                if (typeof record.width === 'number') colabStore.width = record.width;
+                if (typeof record.height === 'number') colabStore.height = record.height;
+                if (typeof record.steps === 'number') colabStore.steps = record.steps;
+                if (typeof record.guidanceScale === 'number') colabStore.cfg = record.guidanceScale;
+                if (record.colabVariant) colabStore.variant = record.colabVariant;
+                if (record.samplerName) colabStore.samplerName = record.samplerName as ColabMossSampler;
+                if (record.scheduler) colabStore.scheduler = record.scheduler as ColabMossScheduler;
+                if (typeof record.enableSlg === 'boolean') colabStore.enableSlg = record.enableSlg;
+                if (typeof record.seed === 'number' && record.seed >= 0) colabStore.seed = record.seed;
+                // Provider 'colab' always forces COLAB_API_MODEL_ID at generate time; leaving
+                // config.model alone keeps the previous proxy model valid after switching back.
+                if (record.artStyle) updates.artStyle = record.artStyle;
             } else if (record.provider === 'pollinations') {
                 const pollinationsStore = usePollinationsStore();
                 if (record.modelId) {

@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
+import { useConfirm } from 'primevue/useconfirm';
 import ModelManager, { type ProviderSettingsSection } from './ModelManager.vue';
 import { useGeneratorStore } from '../stores/generatorStore';
 import { useThemeStore, type ThemePreference } from '../stores/themeStore';
 import { useFreellmStore } from '../stores/freellmStore';
 import { usePollinationsStore } from '../stores/pollinationsStore';
 import { useMossStore } from '../stores/mossStore';
+import { useColabApiStore } from '../stores/colabApiStore';
 import { useNavigationStore } from '../stores/navigationStore';
 
 type SettingsSection = 'connections' | 'generation' | 'appearance' | 'storage' | 'advanced';
@@ -15,7 +17,9 @@ const themeStore = useThemeStore();
 const freellmStore = useFreellmStore();
 const pollinationsStore = usePollinationsStore();
 const mossStore = useMossStore();
+const colabStore = useColabApiStore();
 const nav = useNavigationStore();
+const confirm = useConfirm();
 
 const sections: Array<{ id: SettingsSection; label: string; icon: string }> = [
     { id: 'connections', label: 'Connections', icon: 'pi pi-link' },
@@ -131,9 +135,82 @@ const providerLabel = computed(() => {
         pollinations: 'Pollinations',
         freellm: 'FreeLLMAPI',
         moss: 'HF Spaces',
+        colab: 'Colab API (app-owned T4)',
     };
     return labels[store.config.provider] ?? store.config.provider;
 });
+
+const googleBusy = ref(false);
+const googleMessage = ref('');
+
+const googleAccountLabel = computed(() =>
+    colabStore.account.connected ? colabStore.account.accountEmail || 'Signed in' : 'Not signed in'
+);
+const googleConfigured = computed(() => colabStore.account.connected || Boolean(colabStore.account.clientId));
+const showReconnectGoogle = computed(
+    () => Boolean(colabStore.account.lastError) || (!colabStore.account.connected && Boolean(colabStore.account.clientId))
+);
+
+const googleErrorText = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+
+const connectGoogle = async () => {
+    googleBusy.value = true;
+    googleMessage.value = 'Waiting for Google sign-in in your system browser.';
+    try {
+        await colabStore.connectAccount();
+        googleMessage.value = colabStore.account.connected
+            ? 'Google account connected.'
+            : 'Google sign-in did not complete.';
+    } catch (error) {
+        googleMessage.value = googleErrorText(error);
+    } finally {
+        googleBusy.value = false;
+    }
+};
+
+const pickGoogleClient = async () => {
+    googleBusy.value = true;
+    googleMessage.value = '';
+    try {
+        const { open } = await import('@tauri-apps/plugin-dialog');
+        const selected = await open({
+            multiple: false,
+            title: 'Select Google OAuth client configuration',
+        });
+        if (typeof selected === 'string' && selected.trim()) {
+            await colabStore.setClientFromPath(selected);
+            googleMessage.value = 'Client configuration saved. Connect Google to sign in.';
+        }
+    } catch (error) {
+        googleMessage.value = googleErrorText(error);
+    } finally {
+        googleBusy.value = false;
+    }
+};
+
+const requestGoogleDisconnect = () => {
+    confirm.require({
+        header: 'Disconnect Google account?',
+        message:
+            'This removes only the Google sign-in this app stored in Windows Credential Manager. Other Google sign-ins on this device are not affected.',
+        icon: 'pi pi-exclamation-triangle',
+        acceptLabel: 'Disconnect',
+        rejectLabel: 'Cancel',
+        acceptProps: { severity: 'danger' },
+        accept: async () => {
+            googleBusy.value = true;
+            googleMessage.value = '';
+            try {
+                await colabStore.disconnectAccount();
+                googleMessage.value = 'The app sign-in was removed. Other Google sign-ins are unchanged.';
+            } catch (error) {
+                googleMessage.value = googleErrorText(error);
+            } finally {
+                googleBusy.value = false;
+            }
+        },
+    });
+};
 
 const storageSummary = computed(() => ({
     groups: store.promptGroups.length,
@@ -187,6 +264,54 @@ const onImprovementTextModelChange = (event: Event) => {
                             Check saved credentials
                         </button>
                     </div>
+
+                    <section class="account-block" aria-labelledby="settings-google-heading"
+                        data-testid="settings-google-account">
+                        <div class="account-head">
+                            <h2 id="settings-google-heading">Google account</h2>
+                            <span class="account-state" data-testid="settings-google-state">{{ googleAccountLabel }}</span>
+                        </div>
+                        <p class="account-note">
+                            Colab API uses your own Google account. The system browser opens for sign-in, and the app
+                            asks for two permissions.
+                        </p>
+                        <ul class="scope-list">
+                            <li><strong>Manage Colab runtimes:</strong> create, use and delete the T4 runtime this app
+                                owns.</li>
+                            <li><strong>Show your account email:</strong> display which Google account is connected.</li>
+                        </ul>
+                        <div class="account-actions">
+                            <button type="button" class="act-btn primary" :disabled="googleBusy"
+                                data-testid="settings-google-connect" @click="connectGoogle">
+                                <i class="pi pi-google" aria-hidden="true"></i>
+                                Connect Google
+                            </button>
+                            <button v-if="showReconnectGoogle" type="button" class="act-btn" :disabled="googleBusy"
+                                data-testid="settings-google-reconnect" @click="connectGoogle">
+                                <i class="pi pi-refresh" aria-hidden="true"></i>
+                                Reconnect
+                            </button>
+                            <button type="button" class="act-btn" :disabled="googleBusy"
+                                data-testid="settings-google-pick-client" @click="pickGoogleClient">
+                                <i class="pi pi-file" aria-hidden="true"></i>
+                                Pick client configuration file
+                            </button>
+                            <button v-if="colabStore.account.connected || colabStore.account.clientId" type="button"
+                                class="act-btn" :disabled="googleBusy" data-testid="settings-google-disconnect"
+                                @click="requestGoogleDisconnect">
+                                <i class="pi pi-sign-out" aria-hidden="true"></i>
+                                Disconnect
+                            </button>
+                        </div>
+                        <p v-if="colabStore.account.quotaProject" class="account-meta tabular"
+                            data-testid="settings-google-quota">
+                            Quota project: {{ colabStore.account.quotaProject }}
+                        </p>
+                        <p v-if="googleMessage" class="account-message" role="status"
+                            data-testid="settings-google-message">{{ googleMessage }}</p>
+                        <p v-if="colabStore.account.lastError" class="account-error" role="alert"
+                            data-testid="settings-google-error">{{ colabStore.account.lastError }}</p>
+                    </section>
 
                     <ul class="provider-list">
                         <li v-for="row in providerRows" :key="row.id" class="provider-row" :data-testid="`settings-provider-${row.id}`">
@@ -344,6 +469,10 @@ const onImprovementTextModelChange = (event: Event) => {
                             <dt>Credential store</dt>
                             <dd>Windows Credential Manager</dd>
                         </div>
+                        <div class="summary-item">
+                            <dt>Colab API</dt>
+                            <dd data-testid="settings-colab-configured">{{ googleConfigured ? 'Configured' : 'Not configured' }}</dd>
+                        </div>
                     </dl>
                     <p class="pane-note">
                         No app-wide advanced options are configurable here yet. Anything not listed above is managed by
@@ -489,6 +618,80 @@ const onImprovementTextModelChange = (event: Event) => {
     border-color: var(--app-accent-border);
     color: var(--app-accent);
     font-weight: 600;
+}
+
+.account-block {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    padding: 0.85rem 0.9rem;
+    border: 1px solid var(--app-border);
+    border-radius: 10px;
+    background: var(--app-card);
+}
+
+.account-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0.75rem;
+}
+
+.account-head h2 {
+    margin: 0;
+    font-size: 0.85rem;
+    font-weight: 650;
+}
+
+.account-state {
+    font-size: 0.75rem;
+    font-weight: 600;
+    color: var(--app-text);
+    overflow-wrap: anywhere;
+    text-align: right;
+}
+
+.account-note,
+.account-message,
+.account-meta {
+    margin: 0;
+    font-size: 0.73rem;
+    line-height: 1.45;
+    color: var(--app-text-muted);
+}
+
+.account-meta {
+    color: var(--app-text-subtle);
+}
+
+.scope-list {
+    margin: 0;
+    padding-left: 1rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+    font-size: 0.73rem;
+    line-height: 1.45;
+    color: var(--app-text-muted);
+}
+
+.scope-list strong {
+    font-weight: 600;
+    color: var(--app-text);
+}
+
+.account-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+}
+
+.account-error {
+    margin: 0;
+    font-size: 0.73rem;
+    line-height: 1.45;
+    color: var(--app-danger, var(--app-text));
+    overflow-wrap: anywhere;
 }
 
 .provider-list {

@@ -1,7 +1,7 @@
 import type { GeneratorConfig, GeneratedImage, PromptGroup } from '../stores/generatorStore';
 import type { ScratchpadPlacement } from '../stores/scratchpadStore';
 
-export type ProviderId = 'proxy' | 'pollinations' | 'freellm' | 'moss';
+export type ProviderId = 'proxy' | 'pollinations' | 'freellm' | 'moss' | 'colab';
 export type MossMode = 'draft_3step' | 'fast_6step' | 'quality_cfg';
 export type SeedSource = 'client' | 'server' | 'embedded' | 'user_confirmed' | 'unknown';
 export type SnapshotProvenance = 'embedded' | 'user_confirmed' | 'unknown';
@@ -50,6 +50,18 @@ export interface GenerationSnapshot {
         effectiveSteps?: number;
         effectiveMode?: MossMode;
     };
+    /** Worker-reported values from providers that echo what actually ran. Additive and optional. */
+    actual?: {
+        seed: number | null;
+        steps: number;
+        cfg: number;
+        samplerName: string;
+        scheduler: string;
+        width: number;
+        height: number;
+        variant: 'sft' | 'base';
+        enableSlg: boolean;
+    };
     capturedAt: string;
 }
 
@@ -95,6 +107,8 @@ export interface InspectedRecord {
     scratchpadPlacement?: ScratchpadPlacement;
     sampleFolderPath?: string;
     sampleFileNames?: string[];
+    /** Worker-reported values carried through from the snapshot. */
+    actual?: GenerationSnapshot['actual'];
 }
 
 export interface RestoreCompatibility {
@@ -129,6 +143,9 @@ export function formatProviderLabel(provider: ProviderId | 'unknown', endpointLa
     }
     if (provider === 'freellm') {
         return endpointLabel ? `FreeLLMAPI (${endpointLabel})` : 'FreeLLMAPI';
+    }
+    if (provider === 'colab') {
+        return 'Colab API (app-owned T4)';
     }
     if (provider === 'proxy') {
         return endpointLabel ? `Community Proxy / Custom (${endpointLabel})` : 'Community Proxy / Custom';
@@ -185,6 +202,7 @@ export function buildInspectionRecord(
             scratchpadPlacement: snap.requested.scratchpadPlacement,
             sampleFolderPath: snap.requested.sampleFolderPath,
             sampleFileNames: snap.requested.sampleFileNames,
+            actual: snap.actual,
         };
     }
 
@@ -192,7 +210,8 @@ export function buildInspectionRecord(
 
     // Legacy PromptGroup record from prior app versions without per-image snapshot
     const cfg = group.config;
-    const inferredProvider: ProviderId = cfg.provider === 'moss' ? 'moss' : 'proxy';
+    const inferredProvider: ProviderId =
+        cfg.provider === 'moss' || cfg.provider === 'colab' ? cfg.provider : 'proxy';
     const modelName = cfg.model ? resolveModelName(cfg.model) : 'Unknown Model';
     const createdRaw = image?.createdAt ?? group.createdAt;
     const createdAt = createdRaw instanceof Date ? createdRaw.toISOString() : String(createdRaw || '');
@@ -271,6 +290,7 @@ export function isDraftEqualToRecord(
     if (record.provider === 'proxy' && config.provider !== 'proxy') return false;
     if (record.provider === 'pollinations' && config.provider !== 'pollinations') return false;
     if (record.provider === 'freellm' && config.provider !== 'freellm') return false;
+    if (record.provider === 'colab' && config.provider !== 'colab') return false;
     if (record.modelId && config.model !== record.modelId) return false;
     if (record.artStyle && config.artStyle !== record.artStyle) return false;
     if (record.language && config.language !== record.language) return false;

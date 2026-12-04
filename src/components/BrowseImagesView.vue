@@ -186,6 +186,7 @@ const providerFacets = computed(() => {
         pollinations: 'Pollinations Direct',
         freellm: 'FreeLLMAPI',
         moss: 'HF Spaces',
+        colab: 'Colab API',
         unknown: 'Unknown Provider',
     };
     for (const rec of allRecords.value) {
@@ -987,7 +988,10 @@ onBeforeUnmount(() => {
                     </div>
 
                     <div class="insp-block">
-                        <div class="block-head"><span>Generation Parameters</span></div>
+                        <div class="block-head">
+                            <span>Generation Parameters</span>
+                            <span v-if="activeRecord.inspected.actual" class="origin-pill">Requested</span>
+                        </div>
                         <dl class="meta-grid tabular">
                             <div>
                                 <dt>Provider</dt>
@@ -1028,6 +1032,43 @@ onBeforeUnmount(() => {
                                     @click="handleCopyText(String(activeRecord.image.seed), 'Seed')">
                                     Copy seed
                                 </button>
+                            </div>
+                        </dl>
+                    </div>
+
+                    <div v-if="activeRecord.inspected.actual" class="insp-block"
+                        data-testid="browse-actual-parameters">
+                        <div class="block-head"><span>Actual (reported by runtime)</span></div>
+                        <dl class="meta-grid tabular">
+                            <div>
+                                <dt>Steps</dt>
+                                <dd>{{ activeRecord.inspected.actual.steps }}</dd>
+                            </div>
+                            <div>
+                                <dt>CFG</dt>
+                                <dd>{{ activeRecord.inspected.actual.cfg }}</dd>
+                            </div>
+                            <div>
+                                <dt>Sampler</dt>
+                                <dd>{{ activeRecord.inspected.actual.samplerName }}</dd>
+                            </div>
+                            <div>
+                                <dt>Scheduler</dt>
+                                <dd>{{ activeRecord.inspected.actual.scheduler }}</dd>
+                            </div>
+                            <div>
+                                <dt>Size</dt>
+                                <dd>{{ activeRecord.inspected.actual.width }}×{{ activeRecord.inspected.actual.height }}</dd>
+                            </div>
+                            <div class="seed-row">
+                                <div>
+                                    <dt>Seed</dt>
+                                    <dd data-testid="browse-actual-seed">{{
+                                        activeRecord.inspected.actual.seed === null
+                                            ? 'Not reported'
+                                            : activeRecord.inspected.actual.seed
+                                    }}</dd>
+                                </div>
                             </div>
                         </dl>
                     </div>

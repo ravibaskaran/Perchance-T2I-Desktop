@@ -4,14 +4,16 @@ Repo: `E:\tmp\perchance-t2i-desktop-fork` (`v2.0.2`, Windows 11). Direct user in
 
 ## Stack & Backends
 
-- **Shell**: Tauri v2 + Rust (`src-tauri/src/`: `lib.rs`, `pollinations.rs`, `freellm.rs`, `moss.rs`, `prompt_improve.rs`, `secrets.rs`, `png_meta.rs`).
+- **Shell**: Tauri v2 + Rust (`src-tauri/src/`: `lib.rs`, `colab_api.rs`, `pollinations.rs`, `freellm.rs`, `moss.rs`, `prompt_improve.rs`, `secrets.rs`, `png_meta.rs`).
 - **Frontend**: Vue 3 + TypeScript + Pinia + PrimeVue 4 (`src/`).
 - **Secrets**: Provider tokens (`hf`, `pollinations`, `freellm`) are looked up in this order: Windows Credential Manager via `keyring`, then a legacy plaintext JSON file in the app's local data folder, then environment variables. Saving a token uses Credential Manager when it works and otherwise writes the plaintext file. This fallback is existing behavior: do not expand it, and change it only with explicit user approval. Never write tokens to `localStorage`, snapshots, portable packages, or logs.
-- **Providers** (`provider`: `proxy` | `pollinations` | `freellm` | `moss`):
-  - `proxy`: Built-in worker, custom HTTP endpoints, and manual Colab notebook handoffs (`colab-moss-image` by default, plus `colab-pepper0-janku`). The app prepares copyable notebook form values and imports the resulting image. It never starts, controls, or generates through a Colab runtime. The desktop-controlled (headless) Colab bridge is retired and must not be reintroduced. Allow only L2-safe `.safetensors` LoRA filenames in handoff values.
+- **Google sign-in**: Google OAuth refresh credentials are stored only in a distinct Windows Credential Manager entry and never use the legacy plaintext fallback. Access tokens and Colab runtime proxy tokens stay in the Rust backend. Signing out removes only this app's stored credential and never calls Google's revoke endpoint.
+- **Providers** (`provider`: `proxy` | `pollinations` | `freellm` | `moss` | `colab`):
+  - `proxy`: Built-in worker, custom HTTP endpoints, and manual Colab notebook handoffs (`colab-moss-image` by default, plus `colab-pepper0-janku`). The app prepares copyable notebook form values and imports the resulting image. Allow only L2-safe `.safetensors` LoRA filenames in handoff values.
   - `pollinations`: Authenticated image client.
   - `freellm`: Image generation and media sync.
   - `moss`: Gradio image generation profiles.
+  - `colab`: Official Google Colab API. The app may start, use and delete only a standard T4 runtime that this app created and can prove it owns. Never stop, attach to or delete a runtime the user created. Never use tunnels, browser automation, proxies or altered requests to evade Google restrictions. The retired third-party CLI bridge must not be reintroduced. Do not run a live desktop-driven generation test without explicit user approval for that test.
 - Never expose secrets, prompts, or generated image contents through a progress endpoint. Report real progress only; use an indeterminate indicator when the provider does not expose it.
 - A Colab handoff must not imply that Colab started, a model loaded, or an image was generated. JANKU notebook instructions stay labelled unverified until their form fields are checked against the notebook.
 - Imported images: keep metadata read from the file, values the user confirms, and unknown values separate. Never label a value entered in the app as server-provided.
@@ -40,17 +42,20 @@ Repo: `E:\tmp\perchance-t2i-desktop-fork` (`v2.0.2`, Windows 11). Direct user in
 
 ## Portable Windows Release
 
-- After significant code changes, always build and smoke-test an updated portable folder under `release-portable/` (optionally distributed as a ZIP), then clean up temporary build folders/caches and sync local with GitHub (`origin/master`). Do not build MSI or NSIS setup installers.
+- Maintain **exactly one portable build folder** under `release-portable/`. Do not keep dated historical builds or duplicate ZIP builds in the repository.
+- Build a replacement separately and verify it before removing or replacing the current portable build. If the replacement fails verification, keep the current build.
+- After the replacement passes verification, remove the superseded portable build folder so only the new build remains.
+- Do not build MSI or NSIS setup installers.
 - Include the application and the minimum verified runtime resources needed by its features, including Real-ESRGAN resources.
 - Do not package credentials, model downloads, generated images, user data, development virtual environments, or machine-specific OAuth state.
 - Preserve the WebView2 prerequisite check. Provide actionable errors and a README covering dependencies and credential setup.
 - Test the portable folder from a separate path containing spaces. Verify image generation and upscaling on a representative target when available. Do not claim another machine is supported without testing.
 - Use CPU settings appropriate to the target: `target-cpu=native` is for the build machine; use a documented compatible baseline for a transferable release.
-- Retain existing release artifacts unless the user explicitly approves their deletion.
 
 ## Cleanup & Git Sync
 
-- After significant code changes, delete task-created temporary build/test/cache folders (without removing user files or existing releases), commit reviewed changes, and sync `master` with `origin/master`. Ask first before deleting unclear/user paths or rewriting history.
-- Do not remove or restore user files without approval. Identify exact generated cleanup targets and preserve tracked changes.
+- After significant code changes, remove task-created temporary build/test/cache artifacts only after identifying their exact paths and checking that they contain no user data or links to user data.
+- Never traverse or delete the target of a junction or symlink during cleanup. Preserve the original repository `node_modules/`, user files, tracked changes, and the current verified portable build until its replacement is verified.
+- Remove superseded portable build folders only according to the single-build rule above.
 - Check for stray app and build processes without terminating user work.
-- Review the diff and tests before committing and pushing to GitHub.
+- Review the diff and tests before committing and pushing to GitHub. Ask before rewriting history or force-pushing.

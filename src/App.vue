@@ -1,5 +1,9 @@
 <script setup lang="ts">
-import { onMounted, computed, ref, watch } from 'vue';
+import { onMounted, computed, ref, watch, onBeforeUnmount } from 'vue';
+import { invoke } from '@tauri-apps/api/core';
+import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import Dialog from 'primevue/dialog';
+import Button from 'primevue/button';
 import ControlPanel from './components/ControlPanel.vue';
 import PromptList from './components/PromptList.vue';
 import ImagePreview from './components/ImagePreview.vue';
@@ -11,10 +15,12 @@ import AppNav from './components/AppNav.vue';
 import ScratchpadWorkspace from './components/ScratchpadWorkspace.vue';
 import SettingsWorkspace from './components/SettingsWorkspace.vue';
 import { useGeneratorStore } from './stores/generatorStore';
+import { useColabApiStore } from './stores/colabApiStore';
 import { useThemeStore, type ThemePreference } from './stores/themeStore';
 import { useNavigationStore, WORKSPACE_LABELS } from './stores/navigationStore';
 
 const store = useGeneratorStore();
+const colabApi = useColabApiStore();
 const themeStore = useThemeStore();
 const nav = useNavigationStore();
 
@@ -47,8 +53,60 @@ const themeOptions: { value: ThemePreference; label: string; icon: string }[] = 
 
 const workspaceStatus = computed(() => `Workspace: ${WORKSPACE_LABELS[nav.workspace]}`);
 
+// Rust owns window-close interception; this dialog only answers the event it sends.
+const closePromptVisible = ref(false);
+const closePromptPending = ref(false);
+const closePromptError = ref('');
+let closeUnlisten: UnlistenFn | null = null;
+
+const openClosePrompt = () => {
+    closePromptError.value = '';
+    closePromptVisible.value = true;
+};
+
+const resolveClosePrompt = async (stopRuntime: boolean) => {
+    closePromptPending.value = true;
+    closePromptError.value = '';
+    try {
+        await invoke('colab_runtime_close_app', { stopRuntime });
+        closePromptVisible.value = false;
+    } catch (e) {
+        closePromptError.value = e instanceof Error ? e.message : String(e);
+    } finally {
+        closePromptPending.value = false;
+    }
+};
+
+const dismissClosePrompt = () => {
+    closePromptVisible.value = false;
+};
+
+onBeforeUnmount(() => {
+    closeUnlisten?.();
+    closeUnlisten = null;
+});
+
 onMounted(async () => {
     themeStore.initThemeListener();
+    try {
+        closeUnlisten = await listen('colab-close-requested', openClosePrompt);
+    } catch {
+        closeUnlisten = null;
+        colabApi.markCloseListenerFailed(
+            'Close safety is unavailable: the app could not register its window close listener, so closing will not stop an app-created Colab runtime.'
+        );
+    }
+    if (closeUnlisten) {
+        // Rust only intercepts a window close after this listener reports it is registered.
+        try {
+            await invoke('colab_close_listener_ready');
+            colabApi.markCloseListenerReady();
+        } catch {
+            colabApi.markCloseListenerFailed(
+                'Close safety is unconfirmed: the app registered its window close listener but could not report it ready, so closing may not stop an app-created Colab runtime.'
+            );
+        }
+    }
     await store.loadHistoryImages();
     store.startFreshCreateSession();
 });
@@ -129,6 +187,24 @@ onMounted(async () => {
                 <SettingsWorkspace />
             </section>
         </main>
+
+        <Dialog v-model:visible="closePromptVisible" modal
+            header="Stop the Colab runtime this app created before closing?" class="colab-close-dialog"
+            :closable="!closePromptPending" :closeOnEscape="!closePromptPending" data-testid="colab-close-dialog">
+            <p class="close-dialog-text">
+                This app created a Colab runtime. Stop and close deletes it now. Close, keep running leaves it in your
+                Google account.
+            </p>
+            <p v-if="closePromptError" class="close-dialog-error" role="alert">{{ closePromptError }}</p>
+            <template #footer>
+                <Button label="Cancel" severity="secondary" text :disabled="closePromptPending"
+                    data-testid="colab-close-cancel" @click="dismissClosePrompt" />
+                <Button label="Close, keep running" severity="secondary" outlined :disabled="closePromptPending"
+                    data-testid="colab-close-keep" @click="resolveClosePrompt(false)" />
+                <Button label="Stop and close" severity="danger" :loading="closePromptPending"
+                    data-testid="colab-close-stop" @click="resolveClosePrompt(true)" />
+            </template>
+        </Dialog>
     </div>
 </template>
 
@@ -354,6 +430,20 @@ onMounted(async () => {
     border-top: 1px solid var(--app-border);
     background: var(--app-sidebar);
     flex-shrink: 0;
+}
+
+.close-dialog-text {
+    margin: 0;
+    max-width: 34rem;
+    font-size: 0.82rem;
+    line-height: 1.5;
+}
+
+.close-dialog-error {
+    margin: 0.6rem 0 0;
+    color: var(--app-danger, var(--app-text));
+    font-size: 0.78rem;
+    line-height: 1.4;
 }
 
 @media (max-width: 1100px) {

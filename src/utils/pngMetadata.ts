@@ -499,7 +499,10 @@ export function buildMetadataEntriesFromSnapshot(
     // embedded, user-confirmed or unknown value into fresh app-authored metadata.
     if (snapshot.provenance) return [];
 
+    const isColabApi = snapshot.provider === 'colab';
     const seedVal = typeof image?.seed === 'number' ? image.seed : snapshot.requested.requestedSeed;
+    // A Colab API seed is written only when the runtime reported it; an unknown seed stays omitted.
+    const writeSeed = !isColabApi || (typeof image?.seed === 'number' && image.seedSource === 'server');
     const created = formatIsoLocal(snapshot.capturedAt || new Date());
     const resolution = `${snapshot.requested.width}x${snapshot.requested.height}`;
 
@@ -524,13 +527,16 @@ export function buildMetadataEntriesFromSnapshot(
         ['MOSS_Prompt', snapshot.requested.prompt],
         ['MOSS_Negative', snapshot.requested.negative],
         ['MOSS_CFG', String(snapshot.resolved.effectiveGuidanceScale)],
-        ['MOSS_Seed', String(seedVal)],
+    ];
+    if (writeSeed) entries.push(['MOSS_Seed', String(seedVal)]);
+    entries.push(
         ['MOSS_Resolution', resolution],
         ['MOSS_Model', snapshot.modelName],
         ['MOSS_Created', created],
-        ['Perchance_Provider', snapshot.endpointLabel],
-        ['Perchance_ModelId', snapshot.modelId],
-    ];
+        ['Perchance_Provider', isColabApi ? 'colab' : snapshot.endpointLabel],
+        ['Perchance_ModelId', snapshot.modelId]
+    );
+    if (isColabApi) entries.push(['Perchance_Source', 'colab-api']);
     const stepsVal = snapshot.resolved.effectiveSteps ?? snapshot.requested.steps;
     if (typeof stepsVal === 'number' && Number.isFinite(stepsVal)) {
         entries.push(['MOSS_Steps', String(stepsVal)]);
@@ -597,10 +603,11 @@ export function entriesToInspectedRecord(
     const modeRaw = map.get('MOSS_Mode');
     const providerEndpoint = map.get('Perchance_Provider');
     const modelIdRaw = map.get('Perchance_ModelId');
+    const isColabApi = map.get('Perchance_Source') === 'colab-api';
     const isExplicitProxyColab = Boolean(
         providerEndpoint || modelIdRaw === COLAB_MOSS_MODEL_ID || (modelIdRaw && modelIdRaw.startsWith('colab-'))
     );
-    const isMoss = !isExplicitProxyColab && (modeRaw !== undefined || modelRaw === MOSS_CANONICAL_MODEL);
+    const isMoss = !isColabApi && !isExplicitProxyColab && (modeRaw !== undefined || modelRaw === MOSS_CANONICAL_MODEL);
 
     const resRaw = map.get('MOSS_Resolution') || '';
     const resMatch = resRaw.match(/^(\d+)x(\d+)$/i);
@@ -631,12 +638,14 @@ export function entriesToInspectedRecord(
         resolvedPrompt: map.get('Perchance_ResolvedPrompt'),
         negativePrompt: map.get('MOSS_Negative') ?? '',
         resolvedNegative: map.get('Perchance_ResolvedNegative'),
-        provider: isMoss ? 'moss' : (providerEndpoint || modelIdRaw) ? 'proxy' : 'unknown',
-        providerLabel: isMoss
-            ? formatProviderLabel('moss')
-            : providerEndpoint
-              ? formatProviderLabel('proxy', providerEndpoint)
-              : 'Imported File Metadata',
+        provider: isColabApi ? 'colab' : isMoss ? 'moss' : (providerEndpoint || modelIdRaw) ? 'proxy' : 'unknown',
+        providerLabel: isColabApi
+            ? formatProviderLabel('colab')
+            : isMoss
+              ? formatProviderLabel('moss')
+              : providerEndpoint
+                ? formatProviderLabel('proxy', providerEndpoint)
+                : 'Imported File Metadata',
         endpointLabel: providerEndpoint,
         modelId: modelIdRaw,
         modelName: modelRaw,

@@ -11,7 +11,7 @@ import { useMossStore } from '../stores/mossStore';
 import { MOSS_DEFAULT_BASE_URL, MOSS_MODEL_ID } from './mossLogic';
 import { PROFILE_KEYS, type PromptProfileKind } from './promptProfiles';
 
-export type ImageProviderId = 'proxy' | 'pollinations' | 'freellm' | 'moss';
+export type ImageProviderId = 'proxy' | 'pollinations' | 'freellm' | 'moss' | 'colab';
 
 export interface ImageTarget {
     provider: ImageProviderId;
@@ -75,7 +75,7 @@ function isDefaultMossSpace(raw: string): boolean {
 }
 
 function normalizeProvider(raw: string): ImageProviderId {
-    return raw === 'pollinations' || raw === 'freellm' || raw === 'moss' ? raw : 'proxy';
+    return raw === 'pollinations' || raw === 'freellm' || raw === 'moss' || raw === 'colab' ? raw : 'proxy';
 }
 
 function genericTarget(provider: ImageProviderId, safeLabel: string): ImageTarget {
@@ -142,6 +142,11 @@ export function resolveImageTarget(snapshot: ImageTargetSnapshot): ImageTarget {
             return verifiedTarget('moss', MOSS_MODEL_ID, 'MOSS-Image-SFT Hugging Face Space', PROFILE_KEYS.mossImage, 'family');
         }
         return genericTarget('moss', 'Hugging Face Space image endpoint (model not verified)');
+    }
+
+    if (provider === 'colab') {
+        // The prompt profile registry has no Colab API entry yet, so stay honest: unverified.
+        return genericTarget('colab', 'Colab API MOSS-Image');
     }
 
     const generatorModel = snapshot.generatorModel.trim();

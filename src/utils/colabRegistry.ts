@@ -1,8 +1,9 @@
 /**
  * Colab notebook registry and manual browser-notebook handoff helpers.
  *
- * The desktop app no longer starts, controls, or calls a Colab runtime. It only
- * prepares copyable values for the real notebook form fields.
+ * The manual notebook flow never starts, controls, or calls a Colab runtime. It only
+ * prepares copyable values for the real notebook form fields. App-owned runtimes through
+ * Google's official Colab API are handled separately by colabApiStore and colab_api.rs.
  */
 
 export const COLAB_REGISTRY_VERSION = 1 as const;
